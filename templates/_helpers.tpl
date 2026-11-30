@@ -337,7 +337,7 @@ the policy. Empty when unset.
 {{/*
 Install warnings of NOTES.txt about values that leave an install weaker than it
 looks: a gateway without HTTPS, and no trusted proxy for the API or OCPP behind
-the gateway. Empty when none applies. internal-scripts/helm-check.sh renders it.
+the gateway. Empty when none applies. The chart render checks render it.
 */}}
 {{- define "evtivity-csms.deploymentWarnings" -}}
 {{- if and .Values.gatewayAPI.enabled .Values.gatewayAPI.gateway.create }}
