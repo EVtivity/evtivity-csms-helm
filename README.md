@@ -321,7 +321,7 @@ AI settings are app settings in the database, and provider API keys are stored e
 | `appSettings.aiInsights.cooldownMinutes` | Minutes before the same subject gets a new insight, 1 to 10080 (60) |
 | `appSettings.aiInsights.siteIncidentThreshold` | Stations of one site going offline or faulted inside the debounce window that make one site incident insight, 2 to 1000 (3) |
 | `appSettings.aiInsights.maxPerSitePerDay` | Insights per site per day, 1 to 10000 (50) |
-| `appSettings.aiInsights.primaryLanguage` | Language of the insight summary: `en`, `de`, `es`, `ko`, `zh`, or `zh-TW` (`en`) |
+| `appSettings.aiInsights.primaryLanguage` | Language of the insight summary: `en`, `de`, `es`, `zh`, or `zh-TW` (`en`) |
 | `appSettings.aiInsights.expireAfterDays` | Days after which a one-off event insight still open is closed expired, 1 to 365 (7) |
 | `appSettings.aiWorkers.networkSummary.enabled`, `stuckSessions.enabled`, `tariffAnomalies.enabled` | AI worker jobs: `true` or `false` (`false`) |
 | `appSettings.aiWorkers.stuckSessions.idleMinutes` | Minutes without a meter value or transaction event before an active session counts as stuck, 15 to 1440, below the stale session timeout (90) |

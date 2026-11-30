@@ -631,7 +631,7 @@ appSettings:
     name: "EVtivity CSMS"
     # Also the timezone new drivers start with when none is set at creation.
     timezone: "America/New_York"
-    # The distance unit ("miles" or "km") and language (en, de, es, ko, zh,
+    # The distance unit ("miles" or "km") and language (en, de, es, zh,
     # zh-TW) new drivers start with when none is set at creation. Rendered only
     # when set, so an empty value keeps the value set in Settings > Company; a
     # fresh install starts at miles and en.
@@ -758,7 +758,7 @@ appSettings:
     pricingFormat: "compact"
     chargingRefreshSeconds: 30
     brandLine: ""
-    # Display language of every station (en, de, es, ko, zh, zh-TW). Leave empty
+    # Display language of every station (en, de, es, zh, zh-TW). Leave empty
     # to keep the value set in Settings > Messages; a fresh install starts at en.
     language: ""
   maintenance:
@@ -1144,7 +1144,7 @@ appSettings:
     siteIncidentThreshold: ""
     # Insights per site per day, 1 to 10000 (fresh install: 50).
     maxPerSitePerDay: ""
-    # Language of the insight summary: en, de, es, ko, zh or zh-TW
+    # Language of the insight summary: en, de, es, zh or zh-TW
     # (fresh install: en).
     primaryLanguage: ""
     # Days after which a one-off event insight still open (a failed session,

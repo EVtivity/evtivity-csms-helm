@@ -188,6 +188,7 @@ expect_fail "opsAi.effort" 'appSettings.opsAi.effort "max" is not supported' --s
 expect_fail "opsAi.enabled" 'appSettings.opsAi.enabled "yes" is not supported' --set-string appSettings.opsAi.enabled=yes
 expect_fail "aiInsights.station.enabled" 'appSettings.aiInsights.station.enabled "1" is not supported' --set appSettings.aiInsights.station.enabled=1
 expect_fail "aiInsights.primaryLanguage" 'appSettings.aiInsights.primaryLanguage "fr" is not supported' --set appSettings.aiInsights.primaryLanguage=fr
+expect_fail "aiInsights.primaryLanguage ko" 'appSettings.aiInsights.primaryLanguage "ko" is not supported' --set appSettings.aiInsights.primaryLanguage=ko
 expect_fail "aiWorkers.stuckSessions.useModel" 'appSettings.aiWorkers.stuckSessions.useModel "on" is not supported' --set appSettings.aiWorkers.stuckSessions.useModel=on
 expect_fail "ai.mcp.enabled" 'appSettings.ai.mcp.enabled "maybe" is not supported' --set appSettings.ai.mcp.enabled=maybe
 # v0.1.45: MCP writes are a switch; the proposal TTL is gone.
@@ -350,6 +351,8 @@ else
 fi
 expect_fail "system.distanceUnit" 'appSettings.system.distanceUnit "mi" is not supported' --set appSettings.system.distanceUnit=mi
 expect_fail "system.driverLanguage" 'appSettings.system.driverLanguage "fr" is not supported' --set appSettings.system.driverLanguage=fr
+expect_fail "system.driverLanguage ko" 'appSettings.system.driverLanguage "ko" is not supported' --set appSettings.system.driverLanguage=ko
+expect_fail "stationMessage.language ko" 'appSettings.stationMessage.language "ko" is not supported' --set appSettings.stationMessage.language=ko
 
 # Password policy and session lifetimes: empty keeps the dashboard value and
 # the key is not rendered, a set value renders as a JSON number or boolean,

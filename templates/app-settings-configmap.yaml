@@ -492,8 +492,8 @@
 {{- end }}
 {{- $driverLanguage := .Values.appSettings.system.driverLanguage | default "" | toString | trim }}
 {{- if ne $driverLanguage "" }}
-{{- if not (has $driverLanguage (list "en" "de" "es" "ko" "zh" "zh-TW")) }}
-{{- fail (printf "appSettings.system.driverLanguage %q is not supported. Use en, de, es, ko, zh or zh-TW, or leave it empty." $driverLanguage) }}
+{{- if not (has $driverLanguage (list "en" "de" "es" "zh" "zh-TW")) }}
+{{- fail (printf "appSettings.system.driverLanguage %q is not supported. Use en, de, es, zh or zh-TW, or leave it empty." $driverLanguage) }}
 {{- end }}
 {{- $_ := set $driverDefaults "system.driverLanguage" $driverLanguage }}
 {{- end }}
@@ -588,8 +588,8 @@
 {{- end }}
 {{- end }}
 {{- $stationLanguage := .Values.appSettings.stationMessage.language | default "" }}
-{{- if and (ne $stationLanguage "") (not (has $stationLanguage (list "en" "de" "es" "ko" "zh" "zh-TW"))) }}
-{{- fail (printf "appSettings.stationMessage.language %q is not supported. Use en, de, es, ko, zh, or zh-TW." $stationLanguage) }}
+{{- if and (ne $stationLanguage "") (not (has $stationLanguage (list "en" "de" "es" "zh" "zh-TW"))) }}
+{{- fail (printf "appSettings.stationMessage.language %q is not supported. Use en, de, es, zh, or zh-TW." $stationLanguage) }}
 {{- end }}
 {{- $aiProviders := list "anthropic" "openai" "gemini" "deepseek" }}
 {{- range $section := list "chatbotAi" "supportAi" }}
@@ -672,7 +672,7 @@
 {{- end }}
 {{- $_ := set $aiBools $aiName $aiText }}
 {{- end }}
-{{- $aiLanguages := list "en" "de" "es" "ko" "zh" "zh-TW" }}
+{{- $aiLanguages := list "en" "de" "es" "zh" "zh-TW" }}
 {{- $aiEnumInputs := list (list "opsAi.provider" $opsAi.provider $aiProviders) (list "opsAi.effort" $opsAi.effort (list "low" "medium" "high")) (list "aiInsights.primaryLanguage" $aiInsights.primaryLanguage $aiLanguages) (list "driverAi.provider" $driverAi.provider $aiProviders) (list "driverAi.effort" $driverAi.effort (list "low" "medium" "high")) }}
 {{- $aiEnums := dict }}
 {{- range $input := $aiEnumInputs }}
