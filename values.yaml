@@ -805,9 +805,10 @@ appSettings:
   loadManagement:
     # Current, in A, that each idle EVSE of a station on EVSE Default Limits
     # holds while the circuit has free room, so a car that plugs in starts at
-    # once. 0, or 6 to 80 (each EVSE is held to its own rating). 0 leaves a car
-    # on older OCPP 1.6 firmware (before errata 3.8) at 0 A for its session.
-    # Leave empty to keep the stored value (6 on a fresh install).
+    # once. 0, or 6 to 80 (each EVSE is held to its own rating). 0 is the
+    # default: idle EVSEs hold no allowance. 6 is for firmware that keeps a
+    # running session at its starting default (OCPP 1.6 before errata 3.8).
+    # Leave empty to keep the stored value (0 on a fresh install).
     idleEvseAllowanceA: ""
   pdf:
     # Logo on every PDF the platform generates (invoices, credit notes, fleet
