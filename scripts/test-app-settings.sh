@@ -1066,5 +1066,18 @@ if render "$TMP/update.json" --set appSettings.system.updateCheckEnabled=false; 
 else bad "updateCheck false: $(head -1 "$TMP/render.err")"; fi
 expect_fail "updateCheckEnabled" 'appSettings.system.updateCheckEnabled "yes" is not supported' --set-string appSettings.system.updateCheckEnabled=yes
 
+# Idle EVSE allowance of load management: empty keeps the stored value, 0 and 6 to 80 A render.
+if render "$TMP/idle.json"; then
+  if r=$(expect_json "$TMP/idle.json" '{"loadManagement.idleEvseAllowanceA":""}'); then ok; else bad "idleEvseAllowanceA default: $r"; fi
+else bad "idleEvseAllowanceA default: $(head -1 "$TMP/render.err")"; fi
+for amps in 0 6 16.5 80; do
+  if render "$TMP/idle.json" --set "appSettings.loadManagement.idleEvseAllowanceA=$amps"; then
+    if r=$(expect_json "$TMP/idle.json" "{\"loadManagement.idleEvseAllowanceA\":$amps}"); then ok; else bad "idleEvseAllowanceA $amps: $r"; fi
+  else bad "idleEvseAllowanceA $amps: $(head -1 "$TMP/render.err")"; fi
+done
+for amps in 3 81 abc; do
+  expect_fail "idleEvseAllowanceA $amps" "appSettings.loadManagement.idleEvseAllowanceA \"$amps\" is not supported" --set "appSettings.loadManagement.idleEvseAllowanceA=$amps"
+done
+
 echo "app settings render tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

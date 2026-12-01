@@ -428,6 +428,12 @@
 {{- if not (or (kindIs "bool" $fleetCharging) (kindIs "invalid" $fleetCharging) (eq (toString $fleetCharging) "")) }}
 {{- fail (printf "appSettings.fleetCharging.enabled %q is not supported. Use true, false, or \"\" to keep the value set in the dashboard." (toString $fleetCharging)) }}
 {{- end }}
+{{- $lmSettings := .Values.appSettings.loadManagement | default dict }}
+{{- $idleEvseAllowance := "" }}
+{{- if kindIs "float64" $lmSettings.idleEvseAllowanceA }}{{ $idleEvseAllowance = ternary (toString (int64 $lmSettings.idleEvseAllowanceA)) (toString $lmSettings.idleEvseAllowanceA) (eq $lmSettings.idleEvseAllowanceA (floor $lmSettings.idleEvseAllowanceA)) }}{{ else if not (kindIs "invalid" $lmSettings.idleEvseAllowanceA) }}{{ $idleEvseAllowance = toString $lmSettings.idleEvseAllowanceA }}{{ end }}
+{{- if and (ne $idleEvseAllowance "") (not (and (regexMatch "^[0-9]+(\\.[0-9]+)?$" $idleEvseAllowance) (or (eq (float64 $idleEvseAllowance) 0.0) (and (ge (float64 $idleEvseAllowance) 6.0) (le (float64 $idleEvseAllowance) 80.0))))) }}
+{{- fail (printf "appSettings.loadManagement.idleEvseAllowanceA %q is not supported. Use 0, a number of amps from 6 to 80, or \"\" to keep the stored value." $idleEvseAllowance) }}
+{{- end }}
 {{- $creditReservationCents := "" }}
 {{- if kindIs "float64" $fleet.creditReservationCents }}{{ $creditReservationCents = ternary (toString (int64 $fleet.creditReservationCents)) (toString $fleet.creditReservationCents) (eq $fleet.creditReservationCents (floor $fleet.creditReservationCents)) }}{{ else if not (kindIs "invalid" $fleet.creditReservationCents) }}{{ $creditReservationCents = toString $fleet.creditReservationCents }}{{ end }}
 {{- if and (ne $creditReservationCents "") (not (and (regexMatch "^[0-9]+$" $creditReservationCents) (ge (atoi $creditReservationCents) 1) (le (atoi $creditReservationCents) 100000000))) }}
@@ -821,6 +827,7 @@ data:
       "fleet.enabled": {{ .Values.appSettings.features.fleetEnabled | toJson }},
       "fleet.creditReservationCents": {{ if eq $creditReservationCents "" }}""{{ else }}{{ atoi $creditReservationCents }}{{ end }},
       "fleet.invoiceRunDay": {{ if eq $invoiceRunDay "" }}""{{ else }}{{ atoi $invoiceRunDay }}{{ end }},
+      "loadManagement.idleEvseAllowanceA": {{ if eq $idleEvseAllowance "" }}""{{ else }}{{ $idleEvseAllowance }}{{ end }},
       {{- if kindIs "bool" $fleetCharging }}
       "fleetCharging.enabled": {{ $fleetCharging | toJson }},
       {{- end }}
