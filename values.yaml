@@ -802,14 +802,6 @@ appSettings:
     # cost nears the reservation (1 to 100000000). Leave empty to keep the value
     # set in Settings > Integrations > Fleet (5000 on a fresh install).
     creditReservationCents: ""
-  loadManagement:
-    # Current, in A, that each idle EVSE of a station on EVSE Default Limits
-    # holds while the circuit has free room, so a car that plugs in starts at
-    # once. 0, or 6 to 80 (each EVSE is held to its own rating). 0 is the
-    # default: idle EVSEs hold no allowance. 6 is for firmware that keeps a
-    # running session at its starting default (OCPP 1.6 before errata 3.8).
-    # Leave empty to keep the stored value (0 on a fresh install).
-    idleEvseAllowanceA: ""
   pdf:
     # Logo on every PDF the platform generates (invoices, credit notes, fleet
     # invoices, reports): a PNG or SVG data URI (data:image/png;base64,... or
