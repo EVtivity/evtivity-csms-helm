@@ -155,6 +155,9 @@ data:
   RATE_LIMIT_WINDOW: {{ .Values.api.env.rateLimitWindow | quote }}
   AUTH_RATE_LIMIT_MAX: {{ .Values.api.env.authRateLimitMax | quote }}
   AUTH_RATE_LIMIT_WINDOW: {{ .Values.api.env.authRateLimitWindow | quote }}
+  FLEET_INVITATION_ADDRESS_DAILY_LIMIT: {{ .Values.api.env.fleetInvitationAddressDailyLimit | default 5 | quote }}
+  FLEET_INVITATION_USER_HOURLY_LIMIT: {{ .Values.api.env.fleetInvitationUserHourlyLimit | default 20 | quote }}
+  FLEET_INVITATION_FLEET_DAILY_LIMIT: {{ .Values.api.env.fleetInvitationFleetDailyLimit | default 100 | quote }}
   DB_POOL_MAX: {{ .Values.dependencies.postgresPoolMax | default 10 | quote }}
   OCPP_PORT: {{ .Values.ocpp.port | quote }}
   OCPP_HEALTH_PORT: {{ .Values.ocpp.healthPort | quote }}

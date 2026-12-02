@@ -26,6 +26,11 @@ api:
     rateLimitWindow: "1 minute"
     authRateLimitMax: 30
     authRateLimitWindow: "1 minute"
+    # Fleet member invitations: per fleet and email address per 24 hours (1 to 100),
+    # per sending user per hour (1 to 10000), per fleet per 24 hours (1 to 100000).
+    fleetInvitationAddressDailyLimit: 5
+    fleetInvitationUserHourlyLimit: 20
+    fleetInvitationFleetDailyLimit: 100
     metricsPort: "9091"
     cookieDomain: ""
     # Comma-separated IPs or CIDRs of the proxies in front of the API and the OCPI

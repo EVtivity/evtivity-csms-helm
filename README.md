@@ -680,6 +680,16 @@ api:
     rateLimitWindow: "1 minute"
 ```
 
+Fleet member invitations have their own limits. Raise them when a fleet onboards many drivers at once:
+
+```yaml
+api:
+  env:
+    fleetInvitationAddressDailyLimit: 5 # per fleet and email address per 24 hours, 1 to 100
+    fleetInvitationUserHourlyLimit: 20 # per sending user per hour, 1 to 10000
+    fleetInvitationFleetDailyLimit: 100 # per fleet per 24 hours, 1 to 100000
+```
+
 ## License
 
 Copyright (c) 2025-2026 EVtivity. All rights reserved. See [LICENSE.md](LICENSE.md) for full terms.
