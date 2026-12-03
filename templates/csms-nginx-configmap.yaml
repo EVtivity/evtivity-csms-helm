@@ -51,6 +51,17 @@ data:
             add_header Cache-Control "public, immutable" always;
             {{- include "evtivity-csms.nginxSecurityHeaders" (dict "app" "csms" "context" $) | nindent 12 }}
             try_files $uri =404;
+
+            # mime.types has no .mjs entry: serve module scripts (the invoice preview's pdf.js
+            # worker) as JavaScript, or the browser refuses them.
+            location ~ \.mjs$ {
+                types { }
+                default_type application/javascript;
+                expires 1y;
+                add_header Cache-Control "public, immutable" always;
+                {{- include "evtivity-csms.nginxSecurityHeaders" (dict "app" "csms" "context" $) | nindent 16 }}
+                try_files $uri =404;
+            }
         }
 
         # index.html and the SPA fallback: never cached, or a stale page names
