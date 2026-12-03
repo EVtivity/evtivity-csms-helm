@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "prepare": "husky",
-    "test": "bash scripts/test-app-settings.sh"
+    "test": "bash scripts/test-app-settings.sh && node --test test/*.test.mjs"
   },
   "devDependencies": {
     "@commitlint/cli": "^20.4.2",

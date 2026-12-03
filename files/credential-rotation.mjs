@@ -21,11 +21,12 @@
 // A run that fails before step 4 leaves the old credentials valid. The next run
 // finishes an unfinished rollout before it rotates again.
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { request } from 'node:https';
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 
 const require = createRequire(`${process.env.APP_ROOT || '/app'}/package.json`);
 
@@ -57,12 +58,17 @@ function newPassword() {
 // --- Kubernetes API (in-cluster service account) ---
 
 const SA_DIR = '/var/run/secrets/kubernetes.io/serviceaccount';
-const kube = {
-  host: env('KUBERNETES_SERVICE_HOST'),
-  port: process.env.KUBERNETES_SERVICE_PORT || '443',
-  namespace: readFileSync(`${SA_DIR}/namespace`, 'utf8').trim(),
-  ca: readFileSync(`${SA_DIR}/ca.crt`),
-};
+let kubeConfig;
+// Read on first use, so the tests can import the script outside a cluster.
+function kube() {
+  kubeConfig ??= {
+    host: env('KUBERNETES_SERVICE_HOST'),
+    port: process.env.KUBERNETES_SERVICE_PORT || '443',
+    namespace: readFileSync(`${SA_DIR}/namespace`, 'utf8').trim(),
+    ca: readFileSync(`${SA_DIR}/ca.crt`),
+  };
+  return kubeConfig;
+}
 
 function kubeCall(method, path, body, contentType = 'application/json') {
   const data = body === undefined ? undefined : JSON.stringify(body);
@@ -71,11 +77,11 @@ function kubeCall(method, path, body, contentType = 'application/json') {
   return new Promise((resolve, reject) => {
     const req = request(
       {
-        host: kube.host,
-        port: kube.port,
+        host: kube().host,
+        port: kube().port,
         method,
         path,
-        ca: kube.ca,
+        ca: kube().ca,
         timeout: 30_000,
         headers: {
           Authorization: `Bearer ${token}`,
@@ -119,10 +125,10 @@ function expectOk(res, what) {
   return res.body;
 }
 
-const secretsPath = () => `/api/v1/namespaces/${kube.namespace}/secrets`;
+const secretsPath = () => `/api/v1/namespaces/${kube().namespace}/secrets`;
 const secretPath = (name) => `${secretsPath()}/${encodeURIComponent(name)}`;
 const deploymentPath = (name) =>
-  `/apis/apps/v1/namespaces/${kube.namespace}/deployments/${encodeURIComponent(name)}`;
+  `/apis/apps/v1/namespaces/${kube().namespace}/deployments/${encodeURIComponent(name)}`;
 
 async function readSecret(name) {
   const res = await kubeCall('GET', secretPath(name));
@@ -266,9 +272,29 @@ function withCredentials(url, user, password) {
   return u.toString();
 }
 
-function pgConnect(url) {
-  const postgres = require('postgres');
-  return postgres(url, { max: 1, connect_timeout: 10, idle_timeout: 5, onnotice: () => {} });
+/**
+ * The postgres.js connect function. postgres.js 4 is ESM only, so require() returns its module
+ * namespace, whose default export is the function; postgres.js 3 returned the function itself.
+ */
+export function loadPostgres(load = require) {
+  const mod = load('postgres');
+  const postgres = typeof mod === 'function' ? mod : mod?.default;
+  if (typeof postgres !== 'function') throw new Error('the postgres package exports no connect function');
+  return postgres;
+}
+
+// infer: postgres.js 4 otherwise leaves parameter types to the server. The application name keeps
+// this job out of the count of unnamed connections of old releases (the payment provider switch).
+export function pgConnect(url, load = require) {
+  const postgres = loadPostgres(load);
+  return postgres(url, {
+    infer: true,
+    max: 1,
+    connect_timeout: 10,
+    idle_timeout: 5,
+    onnotice: () => {},
+    connection: { application_name: 'evtivity-credential-rotation' },
+  });
 }
 
 async function pgCanLogin(url, probeTable) {
@@ -542,7 +568,7 @@ async function readAclSource() {
     object = await readSecret(name);
     text = object == null ? undefined : secretValue(object, key);
   } else if (kind === 'ConfigMap') {
-    const res = await kubeCall('GET', `/api/v1/namespaces/${kube.namespace}/configmaps/${encodeURIComponent(name)}`);
+    const res = await kubeCall('GET', `/api/v1/namespaces/${kube().namespace}/configmaps/${encodeURIComponent(name)}`);
     object = res.status === 404 ? null : expectOk(res, `reading ConfigMap ${name}`);
     text = object?.data?.[key];
   } else {
@@ -565,7 +591,7 @@ async function updateAclSource(passwordsByUser) {
   }
   const res = await kubeCall(
     'PATCH',
-    `/api/v1/namespaces/${kube.namespace}/configmaps/${encodeURIComponent(name)}`,
+    `/api/v1/namespaces/${kube().namespace}/configmaps/${encodeURIComponent(name)}`,
     { metadata: { resourceVersion: object.metadata.resourceVersion }, data: { [key]: text } },
     'application/merge-patch+json',
   );
@@ -720,12 +746,20 @@ async function rotate() {
   log('done');
 }
 
-const mode = env('MODE');
-try {
+async function main() {
+  const mode = env('MODE');
   if (mode === 'init') await init();
   else if (mode === 'rotate') await rotate();
   else throw new Error(`unknown MODE ${mode}`);
-} catch (err) {
-  console.error(`[rotation] failed: ${err.message}`);
-  process.exitCode = 1;
+}
+
+// Node resolves symlinks for the main module, and a ConfigMap volume serves the script
+// through a symlink (..data/), so compare against the resolved path. Tests import it.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  try {
+    await main();
+  } catch (err) {
+    console.error(`[rotation] failed: ${err.message}`);
+    process.exitCode = 1;
+  }
 }

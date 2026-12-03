@@ -37,7 +37,7 @@ render() {
   node -e '
     const fs = require("fs");
     const doc = fs.readFileSync(process.argv[1], "utf8");
-    const body = doc.split("settings.json: |\n")[1].replace(/^    /gm, "");
+    const body = doc.split("\n  settings.json: |\n")[1].replace(/^    /gm, "");
     fs.writeFileSync(process.argv[2], JSON.stringify(JSON.parse(body)));
   ' "$TMP/render.yaml" "$out"
 }
@@ -234,6 +234,32 @@ else
   bad "notes recaptcha: render failed: $(head -1 "$TMP/moved.err")"
 fi
 
+# ignored-settings.json of the configmap: the names the settings job logs and records
+# as ignored, without the appSettings prefix. Names only: no value, also for secrets.
+render_ignored() {
+  helm template t "$CHART" "${S[@]}" --show-only templates/app-settings-configmap.yaml "$@" > "$TMP/render.yaml" 2> "$TMP/render.err" || return 1
+  node -e '
+    const doc = require("fs").readFileSync(process.argv[1], "utf8");
+    const body = doc.split("\n  ignored-settings.json: |\n")[1].split("\n  settings.json: |\n")[0];
+    process.stdout.write(JSON.stringify(JSON.parse(body)));
+  ' "$TMP/render.yaml"
+}
+if got=$(render_ignored -f "$TMP/business.yaml" --set-string appSettings.sensitive.twilioAccountSid=AC_SECRET_SID \
+  --set-string appSettings.sensitive.stripeSecretKey=sk_live_SECRET --set-string appSettings.s3.region=eu-west-1); then
+  want='["company.name","company.taxId","ocpp.heartbeatInterval","security.mfaRequired","sensitive.twilioAccountSid"]'
+  if [ "$got" = "$want" ]; then ok; else bad "ignored names: got $got, want $want"; fi
+  for value in 'Old Values Co' DE123456789 '"all"' 900 AC_SECRET_SID sk_live_SECRET stripeSecretKey eu-west-1 files; do
+    if grep -qF -- "$value" <<< "$got"; then bad "ignored names: $value is in the list"; else ok; fi
+  done
+else
+  bad "ignored names: render failed: $(head -1 "$TMP/render.err")"
+fi
+if got=$(render_ignored --set appSettings.sensitive.stripeSecretKey=sk --set appSettings.guest.startsPerIpPerHour=5); then
+  if [ "$got" = '[]' ]; then ok; else bad "ignored names: defaults list $got"; fi
+else
+  bad "ignored names defaults: render failed: $(head -1 "$TMP/render.err")"
+fi
+
 # The settings removed in v0.1.53 (nothing read them): an old values file that still sets them
 # renders nothing, and NOTES lists them as removed, with no place to set them.
 cat > "$TMP/unused.yaml" <<'YAML'
@@ -269,6 +295,7 @@ fi
 # The settings job runs the shared apply script of the migrate image.
 if helm template t "$CHART" "${S[@]}" --show-only templates/seed-settings-job.yaml > "$TMP/job.yaml" 2> "$TMP/job.err"; then
   if grep -q 'scripts/apply-config-settings.mjs' "$TMP/job.yaml" && grep -q '/etc/sensitive-settings/sensitive-settings.json' "$TMP/job.yaml" \
+    && grep -A1 -- '- --ignored' "$TMP/job.yaml" | grep -q '/etc/app-settings/ignored-settings.json' \
     && ! grep -q 'input-type=module' "$TMP/job.yaml"; then ok; else bad "settings job: not the apply script"; fi
 else
   bad "settings job: render failed: $(head -1 "$TMP/job.err")"

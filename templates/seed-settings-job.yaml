@@ -37,6 +37,7 @@ spec:
           # Writes the deployment settings of the values (secrets, storage, the mobile
           # app, the webhook allowed hosts, the guest limits, the update check) and
           # logs every other key it was given as ignored: the CSMS Settings own them.
+          # --ignored names the settings the chart left out of settings.json.
           command:
             - node
             - scripts/apply-config-settings.mjs
@@ -44,6 +45,8 @@ spec:
             - /etc/app-settings/settings.json
             - --sensitive
             - /etc/sensitive-settings/sensitive-settings.json
+            - --ignored
+            - /etc/app-settings/ignored-settings.json
           env:
             # Read-only root filesystem: npm writes its cache and logs under /tmp.
             - name: HOME

@@ -208,6 +208,14 @@
 {{- fail (printf "appSettings.mobile.app.androidPackageNames entry %q is not an Android application id, for example com.evtivity.driver." (toString $package)) }}
 {{- end }}
 {{- end }}
+{{- /* The names of the settings the values set that the CSMS owns, never their values:
+  the settings job logs them and records them as ignored. */}}
+{{- $ignoredNames := list }}
+{{- range $path := splitList "\n" (include "evtivity-csms.movedSettings" . | trim) }}
+{{- if ne $path "" }}
+{{- $ignoredNames = append $ignoredNames (trimPrefix "appSettings." $path) }}
+{{- end }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -215,6 +223,8 @@ metadata:
   labels:
     {{- include "evtivity-csms.labels" . | nindent 4 }}
 data:
+  ignored-settings.json: |
+    {{ $ignoredNames | toJson }}
   settings.json: |
     {
       {{- range $key, $value := $platformSettings }}
