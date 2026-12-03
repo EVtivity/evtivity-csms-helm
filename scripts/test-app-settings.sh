@@ -234,6 +234,38 @@ else
   bad "notes recaptcha: render failed: $(head -1 "$TMP/moved.err")"
 fi
 
+# The settings removed in v0.1.53 (nothing read them): an old values file that still sets them
+# renders nothing, and NOTES lists them as removed, with no place to set them.
+cat > "$TMP/unused.yaml" <<'YAML'
+appSettings:
+  system:
+    name: Old Name
+  notifications:
+    emailEnabled: true
+  ocpp:
+    commandRetryMaxAttempts: 3
+    commandRetryBaseDelayMs: 1000
+    commandRetryMaxDelayMs: 30000
+YAML
+if render "$TMP/unused.json" -f "$TMP/unused.yaml"; then
+  if node -e '
+    const got = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    const keys = ["system.name", "notifications.emailEnabled", "ocpp.commandRetryMaxAttempts",
+      "ocpp.commandRetryBaseDelayMs", "ocpp.commandRetryMaxDelayMs"].filter((k) => k in got);
+    process.exit(keys.length ? 1 : 0);
+  ' "$TMP/unused.json"; then ok; else bad "unused settings: rendered"; fi
+else
+  bad "unused settings: render failed: $(head -1 "$TMP/render.err")"
+fi
+if moved -f "$TMP/unused.yaml"; then
+  for want in 'appSettings_system_name: ""' 'appSettings_notifications_emailEnabled: ""' \
+    'appSettings_ocpp_commandRetryMaxAttempts: ""' 'appSettings_ocpp_commandRetryMaxDelayMs: ""'; do
+    if grep -qF "$want" "$TMP/moved.yaml"; then ok; else bad "notes: removed setting not listed: $want"; fi
+  done
+else
+  bad "notes unused: render failed: $(head -1 "$TMP/moved.err")"
+fi
+
 # The settings job runs the shared apply script of the migrate image.
 if helm template t "$CHART" "${S[@]}" --show-only templates/seed-settings-job.yaml > "$TMP/job.yaml" 2> "$TMP/job.err"; then
   if grep -q 'scripts/apply-config-settings.mjs' "$TMP/job.yaml" && grep -q '/etc/sensitive-settings/sensitive-settings.json' "$TMP/job.yaml" \

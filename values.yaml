@@ -637,19 +637,21 @@ credentialRotation:
 # ignored with a warning in the install notes and the settings job log, and the
 # chart refuses it from v0.2.0. Values written by earlier releases stay in the
 # database. Where to set them:
-#   company.*, system.name, timezone, distanceUnit, driverLanguage, invoice.*,
+#   company.*, system.timezone, distanceUnit, driverLanguage, invoice.*,
 #     pdf.*                                        Settings > Company Info
 #   ocpp.* (data plans, timeouts, registration)    Settings > Integrations & Features > OCPP
 #   security.* (MFA, passwords, sessions, reCAPTCHA), sso.*   Settings > Security
 #   payments.*, simulated.*, adyen.*, prepaid.*, paymentTerminals.*   Settings > Payment
 #   chatbotAi.*, supportAi.*, opsAi.*, driverAi.*, ai.*, aiInsights.*, aiWorkers.*
 #                                                  Settings > AI
-#   smtp.*, notifications.emailEnabled, Twilio     Settings > Notification
+#   smtp.*, Twilio                                 Settings > Notification
 #   sustainability.*                               Settings > Sustainability
 #   smartCharging.*                                Settings > Smart Charging
 #   features.*, fleet.*, fleetCharging.*, pricing.*, stationMessage.*,
 #     maintenance.*, idling.*, session.*, sim.*, pnc.*, ftp.*, googleMaps.*,
 #     sentry.*, portal.*                           Settings > Integrations & Features
+# system.name, notifications.emailEnabled and ocpp.commandRetry* were removed in v0.1.53: nothing
+# read them, and a value for them is ignored like the rest.
 # Data retention is set under Settings > Data Retention; the chart refuses its old
 # values (audit.retentionDays, refreshTokens.retentionDays, logs.*RetentionDays,
 # sim.sessionsRetentionDays, ai.conversationRetentionDays, aiInsights.retentionDays).

@@ -479,6 +479,9 @@ Names removed in earlier releases fail the render instead and are not listed.
 Where in the CSMS a moved appSettings path is set, for the install notes.
 */}}
 {{- define "evtivity-csms.settingPlace" -}}
+{{- /* Settings removed in v0.1.53 (nothing read them): no place, NOTES says they were removed. */ -}}
+{{- $removed := list "appSettings.system.name" "appSettings.notifications.emailEnabled" "appSettings.ocpp.commandRetryMaxAttempts" "appSettings.ocpp.commandRetryBaseDelayMs" "appSettings.ocpp.commandRetryMaxDelayMs" -}}
+{{- if not (has . $removed) -}}
 {{- $parts := splitList "." . -}}
 {{- $group := "" -}}
 {{- if gt (len $parts) 1 }}{{ $group = index $parts 1 }}{{ end -}}
@@ -501,5 +504,6 @@ Where in the CSMS a moved appSettings path is set, for the install notes.
 {{- else if eq $group "sustainability" -}}Settings > Sustainability
 {{- else if eq $group "smartCharging" -}}Settings > Smart Charging
 {{- else -}}Settings > Integrations & Features
+{{- end -}}
 {{- end -}}
 {{- end -}}

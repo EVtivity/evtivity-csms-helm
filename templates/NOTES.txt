@@ -94,7 +94,12 @@ storage, the mobile app, the webhook allowed hosts, the guest limits and the upd
 check. Set each one in the CSMS instead; the chart refuses them from v0.2.0. Values
 written by earlier releases stay in the database.
 {{- range $path := splitList "\n" $moved }}
-  - {{ $path }}: ignored; removed in v0.2.0. Set it in {{ include "evtivity-csms.settingPlace" $path }}.
+{{- $place := include "evtivity-csms.settingPlace" $path }}
+{{- if $place }}
+  - {{ $path }}: ignored; removed in v0.2.0. Set it in {{ $place }}.
+{{- else }}
+  - {{ $path }}: ignored; the setting was removed in v0.1.53 (nothing read it).
+{{- end }}
 {{- end }}
 {{- end }}
 
