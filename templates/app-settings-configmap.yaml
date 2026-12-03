@@ -446,13 +446,14 @@
 {{- fail "appSettings.pdf.footer is not supported. Use plain text of at most 5 lines and 500 characters." }}
 {{- end }}
 {{- $company := .Values.appSettings.company | default dict }}
-{{- range $field := list "taxId" "taxIdLabel" }}
+{{- $removedSeller := dict "taxId" "company.vatId or company.taxNumber" "taxIdLabel" "company.vatIdLabel or company.taxNumberLabel" }}
+{{- range $field, $replacement := $removedSeller }}
 {{- $old := index $company $field }}
 {{- if and (not (kindIs "invalid" $old)) (ne (toString $old) "") }}
-{{- fail (printf "appSettings.company.%s was removed: set company.vatId or company.taxNumber. Remove it from your values (with --reuse-values, add --set appSettings.company.%s=null)." $field $field) }}
+{{- fail (printf "appSettings.company.%s was removed: set %s. Remove it from your values (with --reuse-values, add --set appSettings.company.%s=null)." $field $replacement $field) }}
 {{- end }}
 {{- end }}
-{{- $sellerLimits := dict "taxNumber" 32 "registrationNumber" 100 "invoiceEmail" 254 "invoicePhone" 40 }}
+{{- $sellerLimits := dict "vatIdLabel" 40 "taxNumber" 32 "taxNumberLabel" 40 "registrationNumber" 100 "invoiceEmail" 254 "invoicePhone" 40 }}
 {{- range $field, $max := $sellerLimits }}
 {{- $value := index $company $field | default "" | toString }}
 {{- if or (regexMatch "[\\x00-\\x1f\\x7f]" $value) (gt (len (regexFindAll "(?s)." (trim $value) -1)) (int $max)) }}
@@ -794,7 +795,9 @@ data:
       "company.zip": {{ .Values.appSettings.company.zip | toJson }},
       "company.country": {{ .Values.appSettings.company.country | toJson }},
       "company.vatId": {{ $vatId | toJson }},
+      "company.vatIdLabel": {{ $company.vatIdLabel | default "" | toString | trim | toJson }},
       "company.taxNumber": {{ $company.taxNumber | default "" | toString | trim | toJson }},
+      "company.taxNumberLabel": {{ $company.taxNumberLabel | default "" | toString | trim | toJson }},
       "company.registrationNumber": {{ .Values.appSettings.company.registrationNumber | default "" | toString | trim | toJson }},
       "company.invoiceEmail": {{ .Values.appSettings.company.invoiceEmail | default "" | toString | trim | toJson }},
       "company.invoicePhone": {{ .Values.appSettings.company.invoicePhone | default "" | toString | trim | toJson }},

@@ -724,14 +724,19 @@ appSettings:
     # credit note PDF, under the company name and address above: the VAT ID
     # (country prefix first, for example DE123456789; stored without spaces in
     # upper case: two letters, then 2 to 14 letters, digits, + or *), the tax
-    # number from the tax office (Steuernummer), the company registration
-    # number, and the contact email and phone for invoices. One line each, at
-    # most 16, 32, 100, 254 and 40 characters. Leave empty to keep the value
+    # number from the tax office (Steuernummer, EIN), the label printed before
+    # each (vatIdLabel, taxNumberLabel: printed as typed in every invoice
+    # language, empty prints the template label, for example "Tax ID"), the
+    # company registration number, and the contact email and phone for
+    # invoices. One line each, at most 16, 40, 32, 40, 100, 254 and 40
+    # characters. Leave empty to keep the value
     # set in Settings > Company (empty on a fresh install, and an empty field
     # is left off the invoice). The earlier taxId and taxIdLabel keys were
     # removed: setting either fails the render.
     vatId: ""
+    vatIdLabel: ""
     taxNumber: ""
+    taxNumberLabel: ""
     registrationNumber: ""
     invoiceEmail: ""
     invoicePhone: ""
