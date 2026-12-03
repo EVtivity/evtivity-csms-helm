@@ -86,6 +86,18 @@ Rotate now:
 Passkeys: {{ $passkeyNote }}
 {{- end }}
 
+{{- $moved := include "evtivity-csms.movedSettings" . | trim }}
+{{- if $moved }}
+
+Settings set in the CSMS: these values were ignored. The chart writes only secrets,
+storage, the mobile app, the webhook allowed hosts, the guest limits and the update
+check. Set each one in the CSMS instead; the chart refuses them from v0.2.0. Values
+written by earlier releases stay in the database.
+{{- range $path := splitList "\n" $moved }}
+  - {{ $path }}: ignored; removed in v0.2.0. Set it in {{ include "evtivity-csms.settingPlace" $path }}.
+{{- end }}
+{{- end }}
+
 {{- $warnings := include "evtivity-csms.deploymentWarnings" . }}
 {{- if $warnings }}
 {{ $warnings }}

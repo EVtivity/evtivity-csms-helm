@@ -1,3 +1,8 @@
+{{- /* Deployment values set only deployment settings: secrets (the sensitive
+  settings Secret), object storage, the mobile app, the webhook allowed private
+  hosts, the guest rate limits and the update check. Every other setting is set in
+  the CSMS Settings: a value for it here is ignored (NOTES lists it) and is refused
+  from v0.2.0. Names removed in earlier releases keep their render error. */}}
 {{- /* Data retention is set in the CSMS under Settings > Data Retention (v0.1.48): the chart no longer writes it. A value equal to the default of the older charts (carried by helm upgrade --reuse-values) is ignored; any other value fails the render. */}}
 {{- range $spec := list (list "audit.retentionDays" "audit" "1095") (list "refreshTokens.retentionDays" "refreshTokens" "30") (list "logs.accessRetentionDays" "logs" "30") (list "logs.ocppMessageRetentionDays" "logs" "30") (list "logs.domainEventsRetentionDays" "logs" "30") (list "logs.meterValuesRetentionDays" "logs" "90") (list "logs.connectionRetentionDays" "logs" "90") (list "logs.notificationsRetentionDays" "logs" "90") (list "logs.securityEventsRetentionDays" "logs" "365") (list "logs.portStatusRetentionDays" "logs" "30") (list "logs.workerJobRetentionDays" "logs" "30") (list "logs.loadAllocationRetentionDays" "logs" "90") (list "logs.loginAuditRetentionDays" "logs" "90") (list "sim.sessionsRetentionDays" "sim.sessionsRetentionDays" "") (list "ai.conversationRetentionDays" "ai.conversationRetentionDays" "") (list "aiInsights.retentionDays" "aiInsights.retentionDays" "") }}
 {{- $path := index $spec 0 }}
@@ -13,40 +18,34 @@
 {{- if or (ne (toString $stripeCurrency) "") (ne (toString $pricingCurrency) "") }}
 {{- fail "appSettings.stripe.currency and appSettings.pricing.currency were removed: the platform runs in one currency. Set appSettings.company.currency instead, or leave it empty to keep the current value." }}
 {{- end }}
-{{- $supported := list "USD" "EUR" "GBP" "CAD" "AUD" "CHF" "CNY" "INR" "BRL" "MXN" "SEK" "NOK" "DKK" "NZD" "SGD" "HKD" "ZAR" "ILS" "AED" "SAR" "TWD" "THB" "PLN" "CZK" "HUF" "TRY" "COP" "ARS" "PHP" "MYR" "IDR" }}
-{{- $currency := .Values.appSettings.company.currency | default "" }}
-{{- if and (ne $currency "") (not (has $currency $supported)) }}
-{{- fail (printf "appSettings.company.currency %q is not supported. Use an uppercase ISO 4217 code with two decimals, for example USD or EUR." $currency) }}
-{{- end }}
-{{- $priceDisplay := .Values.appSettings.company.priceDisplay | default "" }}
-{{- if and (ne $priceDisplay "") (not (has $priceDisplay (list "gross" "net"))) }}
-{{- fail (printf "appSettings.company.priceDisplay %q is not supported. Use gross or net." $priceDisplay) }}
-{{- end }}
-{{- $taxBasis := .Values.appSettings.company.taxBasis | default "" }}
-{{- if and (ne $taxBasis "") (not (has $taxBasis (list "gross" "net"))) }}
-{{- fail (printf "appSettings.company.taxBasis %q is not supported. Use net or gross." $taxBasis) }}
-{{- end }}
-{{- $weekStart := .Values.appSettings.company.weekStart | default "" }}
-{{- if and (ne $weekStart "") (not (has $weekStart (list "monday" "sunday"))) }}
-{{- fail (printf "appSettings.company.weekStart %q is not supported. Use monday or sunday." $weekStart) }}
-{{- end }}
 {{- $stripeSettings := .Values.appSettings.stripe | default dict }}
 {{- range $key := list "preAuthAmountCents" "platformFeePercent" }}
 {{- if and (hasKey $stripeSettings $key) (not (kindIs "invalid" (get $stripeSettings $key))) (ne (toString (get $stripeSettings $key)) "") }}
 {{- fail (printf "appSettings.stripe.%s moved to appSettings.payments.%s: the setting applies to every payment provider. Remove appSettings.stripe from your values (with --reuse-values, add --set appSettings.stripe=null) and set appSettings.payments.%s if you changed it. The stored value is migrated." $key $key $key) }}
 {{- end }}
 {{- end }}
-{{- $payments := .Values.appSettings.payments | default dict }}
-{{- $preAuthAmountCents := "" }}
-{{- if kindIs "float64" $payments.preAuthAmountCents }}{{ $preAuthAmountCents = ternary (toString (int64 $payments.preAuthAmountCents)) (toString $payments.preAuthAmountCents) (eq $payments.preAuthAmountCents (floor $payments.preAuthAmountCents)) }}{{ else if not (kindIs "invalid" $payments.preAuthAmountCents) }}{{ $preAuthAmountCents = toString $payments.preAuthAmountCents }}{{ end }}
-{{- if and (ne $preAuthAmountCents "") (not (and (regexMatch "^[0-9]+$" $preAuthAmountCents) (ge (atoi $preAuthAmountCents) 1) (le (atoi $preAuthAmountCents) 1000000))) }}
-{{- fail (printf "appSettings.payments.preAuthAmountCents %q is not supported. Use a whole number of cents from 1 to 1000000." $preAuthAmountCents) }}
+{{- if hasKey (.Values.appSettings.sim | default dict) "oneNceClientSecret" }}
+{{- fail "appSettings.sim.oneNceClientSecret is not supported: the 1NCE client secret is entered in the dashboard (Settings > Integrations > SIM Providers), where it is stored encrypted." }}
 {{- end }}
-{{- $prepaid := .Values.appSettings.prepaid | default dict }}
-{{- $lowCreditThresholdCents := "500" }}
-{{- if kindIs "float64" $prepaid.lowCreditThresholdCents }}{{ $lowCreditThresholdCents = ternary (toString (int64 $prepaid.lowCreditThresholdCents)) (toString $prepaid.lowCreditThresholdCents) (eq $prepaid.lowCreditThresholdCents (floor $prepaid.lowCreditThresholdCents)) }}{{ else if not (kindIs "invalid" $prepaid.lowCreditThresholdCents) }}{{ $lowCreditThresholdCents = toString $prepaid.lowCreditThresholdCents }}{{ end }}
-{{- if not (and (regexMatch "^[0-9]+$" $lowCreditThresholdCents) (le (atoi $lowCreditThresholdCents) 100000000)) }}
-{{- fail (printf "appSettings.prepaid.lowCreditThresholdCents %q is not supported. Use a whole number of cents from 0 to 100000000 (0 turns the low credit notice off)." $lowCreditThresholdCents) }}
+{{- $terminalValues := .Values.appSettings.paymentTerminals | default dict }}
+{{- range $name := list "idtechApiKey" "idtechApiSecret" "idtechWebhookSecret" }}
+{{- if hasKey $terminalValues $name }}
+{{- fail (printf "appSettings.paymentTerminals.%s is not supported: the ID TECH credentials are entered in the dashboard (Settings > Integrations > Payment Terminals), where they are stored encrypted." $name) }}
+{{- end }}
+{{- end }}
+{{- range $section := list "chatbotAi" "supportAi" }}
+{{- $aiSection := get $.Values.appSettings $section | default dict }}
+{{- range $key := list "temperature" "topP" "topK" }}
+{{- if and (hasKey $aiSection $key) (not (kindIs "invalid" (get $aiSection $key))) (ne (toString (get $aiSection $key)) "") }}
+{{- fail (printf "appSettings.%s.%s was removed: AI models take a reasoning effort instead of sampling parameters. Remove it from your values (with --reuse-values, add --set appSettings.%s.%s=null) and set appSettings.%s.effort (low, medium, or high) if needed." $section $key $section $key $section) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $sensitiveSettings :=.Values.appSettings.sensitive | default dict }}
+{{- range $key := list "chatbotAiApiKey" "supportAiApiKey" }}
+{{- if and (hasKey $sensitiveSettings $key) (not (kindIs "invalid" (get $sensitiveSettings $key))) (ne (toString (get $sensitiveSettings $key)) "") }}
+{{- fail (printf "appSettings.sensitive.%s was removed: every AI feature shares one API key per provider. Remove it from your values (with --reuse-values, add --set appSettings.sensitive.%s=null) and set appSettings.sensitive.aiAnthropicApiKey, aiOpenaiApiKey, aiGeminiApiKey, or aiDeepseekApiKey for your provider." $key $key) }}
+{{- end }}
 {{- end }}
 {{- $guest := .Values.appSettings.guest | default dict }}
 {{- $guestStartsPerIpPerHour := "" }}
@@ -58,220 +57,6 @@
 {{- if kindIs "float64" $guest.declinesPerIpPerHour }}{{ $guestDeclinesPerIpPerHour = ternary (toString (int64 $guest.declinesPerIpPerHour)) (toString $guest.declinesPerIpPerHour) (eq $guest.declinesPerIpPerHour (floor $guest.declinesPerIpPerHour)) }}{{ else if not (kindIs "invalid" $guest.declinesPerIpPerHour) }}{{ $guestDeclinesPerIpPerHour = toString $guest.declinesPerIpPerHour }}{{ end }}
 {{- if and (ne $guestDeclinesPerIpPerHour "") (not (and (regexMatch "^[0-9]+$" $guestDeclinesPerIpPerHour) (le (atoi $guestDeclinesPerIpPerHour) 10000))) }}
 {{- fail (printf "appSettings.guest.declinesPerIpPerHour %q is not supported. Use a whole number from 0 to 10000 (0 means no limit)." $guestDeclinesPerIpPerHour) }}
-{{- end }}
-{{- /* Password policy and session lifetimes (Settings > Security > Passwords and Sessions).
-  Empty keeps the dashboard value and the key is not rendered. A set value renders as a JSON
-  number or boolean: the API falls back to the default for a stored row of the wrong type. */}}
-{{- $securityValues := .Values.appSettings.security | default dict }}
-{{- $securityGroups := dict "password" ($securityValues.password | default dict) "session" ($securityValues.session | default dict) }}
-{{- $securitySettings := dict }}
-{{- range $spec := list (list "password" "minLength" 8 64) (list "session" "operatorAccessMinutes" 5 1440) (list "session" "operatorRefreshDays" 1 90) (list "session" "driverAccessMinutes" 5 1440) (list "session" "driverRefreshDays" 1 365) }}
-{{- $group := index $spec 0 }}
-{{- $name := index $spec 1 }}
-{{- $min := index $spec 2 }}
-{{- $max := index $spec 3 }}
-{{- $raw := index (index $securityGroups $group) $name }}
-{{- $text := "" }}
-{{- if kindIs "float64" $raw }}{{ $text = ternary (toString (int64 $raw)) (toString $raw) (eq $raw (floor $raw)) }}{{ else if not (kindIs "invalid" $raw) }}{{ $text = toString $raw }}{{ end }}
-{{- if and (ne $text "") (not (and (regexMatch "^[0-9]+$" $text) (ge (atoi $text) $min) (le (atoi $text) $max))) }}
-{{- fail (printf "appSettings.security.%s.%s %q is not supported. Use a whole number from %d to %d, or \"\" to keep the value set in the dashboard." $group $name $text $min $max) }}
-{{- end }}
-{{- if ne $text "" }}
-{{- $_ := set $securitySettings (printf "security.%s.%s" $group $name) (atoi $text) }}
-{{- end }}
-{{- end }}
-{{- range $name := list "requireUppercase" "requireLowercase" "requireNumber" "requireSymbol" }}
-{{- $raw := index (index $securityGroups "password") $name }}
-{{- if kindIs "bool" $raw }}
-{{- $_ := set $securitySettings (printf "security.password.%s" $name) $raw }}
-{{- else if not (or (kindIs "invalid" $raw) (eq (toString $raw) "")) }}
-{{- fail (printf "appSettings.security.password.%s %q is not supported. Use true, false, or \"\" to keep the value set in the dashboard." $name (toString $raw)) }}
-{{- end }}
-{{- end }}
-{{- /* Required MFA at operator sign-in (Settings > Security > MFA). Empty keeps the dashboard
-  value and the key is not rendered. */}}
-{{- $mfaRequired := "" }}
-{{- if not (kindIs "invalid" $securityValues.mfaRequired) }}{{ $mfaRequired = toString $securityValues.mfaRequired }}{{ end }}
-{{- if kindIs "bool" $securityValues.mfaRequired }}
-{{- fail (printf "appSettings.security.mfaRequired %q is not supported: YAML reads an unquoted off, on, yes or no as a boolean. Quote the value, for example mfaRequired: \"off\"." $mfaRequired) }}
-{{- end }}
-{{- if and (ne $mfaRequired "") (not (has $mfaRequired (list "off" "all" "roles"))) }}
-{{- fail (printf "appSettings.security.mfaRequired %q is not supported. Use \"off\", \"all\", \"roles\" (quoted), or \"\" to keep the value set in the dashboard." $mfaRequired) }}
-{{- end }}
-{{- /* Required MFA needs a method an operator can set up without a phone. Only values set to
-  false count: an empty value keeps the dashboard value, which may be on. */}}
-{{- if and (has $mfaRequired (list "all" "roles")) (eq (toString $securityValues.mfaEmailEnabled) "false") (eq (toString $securityValues.mfaTotpEnabled) "false") }}
-{{- fail (printf "appSettings.security.mfaRequired %q needs appSettings.security.mfaEmailEnabled or mfaTotpEnabled: with both false no operator without a phone can set up MFA." $mfaRequired) }}
-{{- end }}
-{{- if ne $mfaRequired "" }}
-{{- $_ := set $securitySettings "security.mfa.required" $mfaRequired }}
-{{- end }}
-{{- $mfaRequiredRoles := $securityValues.mfaRequiredRoles }}
-{{- if kindIs "slice" $mfaRequiredRoles }}
-{{- range $role := $mfaRequiredRoles }}
-{{- if not (and (kindIs "string" $role) (ne (trim $role) "")) }}
-{{- fail (printf "appSettings.security.mfaRequiredRoles entry %q is not a role name. Use a list of role names, for example [Admin]." (toString $role)) }}
-{{- end }}
-{{- if not (regexMatch "(?s)^.{1,100}$" $role) }}
-{{- fail (printf "appSettings.security.mfaRequiredRoles entry %q is longer than 100 characters, the longest role name the dashboard accepts." $role) }}
-{{- end }}
-{{- end }}
-{{- if gt (len $mfaRequiredRoles) 50 }}
-{{- fail (printf "appSettings.security.mfaRequiredRoles lists %d roles; the dashboard accepts at most 50." (len $mfaRequiredRoles)) }}
-{{- end }}
-{{- if ne (len $mfaRequiredRoles) (len (uniq $mfaRequiredRoles)) }}
-{{- fail "appSettings.security.mfaRequiredRoles lists a role more than once. Name each role once." }}
-{{- end }}
-{{- if gt (len $mfaRequiredRoles) 0 }}
-{{- $_ := set $securitySettings "security.mfa.requiredRoles" $mfaRequiredRoles }}
-{{- end }}
-{{- else if not (or (kindIs "invalid" $mfaRequiredRoles) (eq (toString $mfaRequiredRoles) "")) }}
-{{- fail "appSettings.security.mfaRequiredRoles must be a list of role names, for example [Admin], or [] to keep the value set in the dashboard." }}
-{{- end }}
-{{- if and (eq $mfaRequired "roles") (not (and (kindIs "slice" $mfaRequiredRoles) (gt (len $mfaRequiredRoles) 0))) }}
-{{- fail "appSettings.security.mfaRequired \"roles\" needs appSettings.security.mfaRequiredRoles, a list of at least one role name." }}
-{{- end }}
-{{- /* Passkeys and passkey sign-in (Settings > Security > MFA). Empty keeps the dashboard
-  value and the key is not rendered. */}}
-{{- range $name := list "mfaWebauthnEnabled" "mfaPasskeyLoginEnabled" }}
-{{- $raw := index $securityValues $name }}
-{{- if not (or (kindIs "bool" $raw) (kindIs "invalid" $raw) (eq (toString $raw) "")) }}
-{{- fail (printf "appSettings.security.%s %q is not supported. Use true, false, or \"\" to keep the value set in the dashboard." $name (toString $raw)) }}
-{{- end }}
-{{- end }}
-{{- if and (eq (toString $securityValues.mfaPasskeyLoginEnabled) "true") (eq (toString $securityValues.mfaWebauthnEnabled) "false") }}
-{{- fail "appSettings.security.mfaPasskeyLoginEnabled true needs appSettings.security.mfaWebauthnEnabled: passkey sign-in uses passkeys." }}
-{{- end }}
-{{- if kindIs "bool" $securityValues.mfaWebauthnEnabled }}
-{{- $_ := set $securitySettings "security.mfa.webauthnEnabled" $securityValues.mfaWebauthnEnabled }}
-{{- end }}
-{{- if kindIs "bool" $securityValues.mfaPasskeyLoginEnabled }}
-{{- $_ := set $securitySettings "security.mfa.passkeyLoginEnabled" $securityValues.mfaPasskeyLoginEnabled }}
-{{- end }}
-{{- /* Required MFA for drivers (Settings > Security > MFA). Empty keeps the dashboard value. */}}
-{{- $requireDrivers := $securityValues.mfaRequireDrivers }}
-{{- if not (or (kindIs "bool" $requireDrivers) (kindIs "invalid" $requireDrivers) (eq (toString $requireDrivers) "")) }}
-{{- fail (printf "appSettings.security.mfaRequireDrivers %q is not supported. Use true, false, or \"\" to keep the value set in the dashboard." (toString $requireDrivers)) }}
-{{- end }}
-{{- if and (eq (toString $requireDrivers) "true") (eq (toString $securityValues.mfaEmailEnabled) "false") (eq (toString $securityValues.mfaTotpEnabled) "false") }}
-{{- fail "appSettings.security.mfaRequireDrivers true needs appSettings.security.mfaEmailEnabled or mfaTotpEnabled: with both false no driver without a phone can set up MFA." }}
-{{- end }}
-{{- if kindIs "bool" $requireDrivers }}
-{{- $_ := set $securitySettings "security.mfa.requireDrivers" $requireDrivers }}
-{{- end }}
-{{- /* SIM providers and station signal (Settings > Integrations > SIM Providers). Empty keeps
-  the dashboard value and the key is not rendered. A set value renders as a JSON boolean,
-  number, string (the organization id, the 1NCE client id) or list, the types and ranges the
-  API accepts. The Hologram API key and the 1NCE client secret are secrets entered in the
-  dashboard, never chart values. */}}
-{{- $simValues := .Values.appSettings.sim | default dict }}
-{{- $simSettings := dict }}
-{{- if hasKey $simValues "oneNceClientSecret" }}
-{{- fail "appSettings.sim.oneNceClientSecret is not supported: the 1NCE client secret is entered in the dashboard (Settings > Integrations > SIM Providers), where it is stored encrypted." }}
-{{- end }}
-{{- range $spec := list (list "hologramEnabled" "sim.hologram.enabled") (list "oneNceEnabled" "sim.1nce.enabled") (list "stationSignalEnabled" "sim.stationSignal.enabled") }}
-{{- $name := index $spec 0 }}
-{{- $raw := index $simValues $name }}
-{{- if kindIs "bool" $raw }}
-{{- $_ := set $simSettings (index $spec 1) $raw }}
-{{- else if not (or (kindIs "invalid" $raw) (eq (toString $raw) "")) }}
-{{- fail (printf "appSettings.sim.%s %q is not supported. Use true, false, or \"\" to keep the value set in the dashboard." $name (toString $raw)) }}
-{{- end }}
-{{- end }}
-{{- $simOrgId := "" }}
-{{- if kindIs "float64" $simValues.hologramOrgId }}{{ $simOrgId = ternary (toString (int64 $simValues.hologramOrgId)) (toString $simValues.hologramOrgId) (eq $simValues.hologramOrgId (floor $simValues.hologramOrgId)) }}{{ else if not (kindIs "invalid" $simValues.hologramOrgId) }}{{ $simOrgId = trim (toString $simValues.hologramOrgId) }}{{ end }}
-{{- if and (ne $simOrgId "") (not (regexMatch "^[0-9]{1,15}$" $simOrgId)) }}
-{{- fail (printf "appSettings.sim.hologramOrgId %q is not supported. Use the Hologram organization id (1 to 15 digits), or \"\" to keep the value set in the dashboard." $simOrgId) }}
-{{- end }}
-{{- if ne $simOrgId "" }}
-{{- $_ := set $simSettings "sim.hologram.orgId" $simOrgId }}
-{{- end }}
-{{- /* The 1NCE client id: the rule of isOneNceClientId in @evtivity/lib/sim-settings (change
-  both together): 1 to 128 printable ASCII characters without a space or colon. */}}
-{{- $oneNceClientId := "" }}
-{{- if not (kindIs "invalid" $simValues.oneNceClientId) }}{{ $oneNceClientId = trim (toString $simValues.oneNceClientId) }}{{ end }}
-{{- if and (ne $oneNceClientId "") (not (regexMatch "^[!-9;-~]{1,128}$" $oneNceClientId)) }}
-{{- fail (printf "appSettings.sim.oneNceClientId %q is not supported. Use the 1NCE API client id (1 to 128 printable characters without a space or colon), or \"\" to keep the value set in the dashboard." $oneNceClientId) }}
-{{- end }}
-{{- if ne $oneNceClientId "" }}
-{{- $_ := set $simSettings "sim.1nce.clientId" $oneNceClientId }}
-{{- end }}
-{{- range $spec := list (list "sessionsFetchDays" "sim.sessions.fetchDays" 1 31) (list "signalAlertBelowDbm" "sim.signal.alertBelowDbm" -140 -40) (list "signalGoodDbm" "sim.signal.goodDbm" -140 -40) (list "signalFairDbm" "sim.signal.fairDbm" -140 -40) }}
-{{- $name := index $spec 0 }}
-{{- $min := index $spec 2 }}
-{{- $max := index $spec 3 }}
-{{- $raw := index $simValues $name }}
-{{- $text := "" }}
-{{- if kindIs "float64" $raw }}{{ $text = ternary (toString (int64 $raw)) (toString $raw) (eq $raw (floor $raw)) }}{{ else if not (kindIs "invalid" $raw) }}{{ $text = toString $raw }}{{ end }}
-{{- if and (ne $text "") (not (and (regexMatch "^-?[0-9]+$" $text) (ge (atoi $text) $min) (le (atoi $text) $max))) }}
-{{- fail (printf "appSettings.sim.%s %q is not supported. Use a whole number from %d to %d, or \"\" to keep the value set in the dashboard." $name $text $min $max) }}
-{{- end }}
-{{- if ne $text "" }}
-{{- $_ := set $simSettings (index $spec 1) (atoi $text) }}
-{{- end }}
-{{- end }}
-{{- if and (hasKey $simSettings "sim.signal.goodDbm") (hasKey $simSettings "sim.signal.fairDbm") }}
-{{- if le (get $simSettings "sim.signal.goodDbm") (get $simSettings "sim.signal.fairDbm") }}
-{{- fail (printf "appSettings.sim.signalGoodDbm %d must be above appSettings.sim.signalFairDbm %d." (get $simSettings "sim.signal.goodDbm") (get $simSettings "sim.signal.fairDbm")) }}
-{{- end }}
-{{- end }}
-{{- $simSignalKeys := $simValues.ocpp16SignalKeys }}
-{{- if kindIs "slice" $simSignalKeys }}
-{{- $simKeyList := list }}
-{{- range $key := $simSignalKeys }}
-{{- if not (and (kindIs "string" $key) (ne (trim $key) "")) }}
-{{- fail (printf "appSettings.sim.ocpp16SignalKeys entry %q is not a configuration key name. Use a list of OCPP 1.6 configuration key names, for example [SignalStrength]." (toString $key)) }}
-{{- end }}
-{{- if not (regexMatch "(?s)^.{1,50}$" (trim $key)) }}
-{{- fail (printf "appSettings.sim.ocpp16SignalKeys entry %q is longer than 50 characters, the longest OCPP 1.6 configuration key." $key) }}
-{{- end }}
-{{- $simKeyList = append $simKeyList (trim $key) }}
-{{- end }}
-{{- if gt (len $simKeyList) 20 }}
-{{- fail (printf "appSettings.sim.ocpp16SignalKeys lists %d keys; the dashboard accepts at most 20." (len $simKeyList)) }}
-{{- end }}
-{{- if ne (len $simKeyList) (len (uniq $simKeyList)) }}
-{{- fail "appSettings.sim.ocpp16SignalKeys lists a key more than once. Name each key once." }}
-{{- end }}
-{{- if gt (len $simKeyList) 0 }}
-{{- $_ := set $simSettings "sim.ocpp16.signalKeys" $simKeyList }}
-{{- end }}
-{{- else if not (or (kindIs "invalid" $simSignalKeys) (eq (toString $simSignalKeys) "")) }}
-{{- fail "appSettings.sim.ocpp16SignalKeys must be a list of OCPP 1.6 configuration key names, for example [SignalStrength], or [] to keep the value set in the dashboard." }}
-{{- end }}
-{{- /* Payment terminals, the ID TECH provider (Settings > Integrations > Payment Terminals).
-  Empty keeps the dashboard value and the key is not rendered. The API key, API secret and
-  webhook secret are secrets entered in the dashboard, never chart values. The rules match
-  isIdtechEnvironment and isIdtechMerchantId in @evtivity/lib/payment-terminal-settings
-  (change both together). */}}
-{{- $terminalValues := .Values.appSettings.paymentTerminals | default dict }}
-{{- $terminalSettings := dict }}
-{{- range $name := list "idtechApiKey" "idtechApiSecret" "idtechWebhookSecret" }}
-{{- if hasKey $terminalValues $name }}
-{{- fail (printf "appSettings.paymentTerminals.%s is not supported: the ID TECH credentials are entered in the dashboard (Settings > Integrations > Payment Terminals), where they are stored encrypted." $name) }}
-{{- end }}
-{{- end }}
-{{- $idtechEnabled := $terminalValues.idtechEnabled }}
-{{- if kindIs "bool" $idtechEnabled }}
-{{- $_ := set $terminalSettings "paymentTerminals.idtech.enabled" $idtechEnabled }}
-{{- else if not (or (kindIs "invalid" $idtechEnabled) (eq (toString $idtechEnabled) "")) }}
-{{- fail (printf "appSettings.paymentTerminals.idtechEnabled %q is not supported. Use true, false, or \"\" to keep the value set in the dashboard." (toString $idtechEnabled)) }}
-{{- end }}
-{{- $idtechEnvironment := "" }}
-{{- if not (kindIs "invalid" $terminalValues.idtechEnvironment) }}{{ $idtechEnvironment = trim (toString $terminalValues.idtechEnvironment) }}{{ end }}
-{{- if and (ne $idtechEnvironment "") (not (has $idtechEnvironment (list "sandbox" "production"))) }}
-{{- fail (printf "appSettings.paymentTerminals.idtechEnvironment %q is not supported. Use sandbox, production, or \"\" to keep the value set in the dashboard." $idtechEnvironment) }}
-{{- end }}
-{{- if ne $idtechEnvironment "" }}
-{{- $_ := set $terminalSettings "paymentTerminals.idtech.environment" $idtechEnvironment }}
-{{- end }}
-{{- $idtechMerchantId := "" }}
-{{- if kindIs "float64" $terminalValues.idtechMerchantId }}{{ $idtechMerchantId = ternary (toString (int64 $terminalValues.idtechMerchantId)) (toString $terminalValues.idtechMerchantId) (eq $terminalValues.idtechMerchantId (floor $terminalValues.idtechMerchantId)) }}{{ else if not (kindIs "invalid" $terminalValues.idtechMerchantId) }}{{ $idtechMerchantId = trim (toString $terminalValues.idtechMerchantId) }}{{ end }}
-{{- if and (ne $idtechMerchantId "") (not (regexMatch "^[A-Za-z0-9_-]{1,64}$" $idtechMerchantId)) }}
-{{- fail (printf "appSettings.paymentTerminals.idtechMerchantId %q is not supported. Use the ID TECH merchant id (1 to 64 letters, numbers, _ or -), or \"\" to keep the value set in the dashboard." $idtechMerchantId) }}
-{{- end }}
-{{- if ne $idtechMerchantId "" }}
-{{- $_ := set $terminalSettings "paymentTerminals.idtech.merchantId" $idtechMerchantId }}
 {{- end }}
 {{- /* Object storage provider (Settings > Integrations > S3): s3 (AWS S3), s3-compatible
   (MinIO, Wasabi and the like at a custom endpoint) or r2 (Cloudflare R2). Empty keeps the
@@ -396,200 +181,13 @@
 {{- if gt (len $s3Hosts) 0 }}
 {{- $_ := set $storageSettings "s3.allowedPrivateHosts" $s3Hosts }}
 {{- end }}
-{{- $invoice := .Values.appSettings.invoice | default dict }}
-{{- $paymentTermsDays := "" }}
-{{- if kindIs "float64" $invoice.paymentTermsDays }}{{ $paymentTermsDays = ternary (toString (int64 $invoice.paymentTermsDays)) (toString $invoice.paymentTermsDays) (eq $invoice.paymentTermsDays (floor $invoice.paymentTermsDays)) }}{{ else if not (kindIs "invalid" $invoice.paymentTermsDays) }}{{ $paymentTermsDays = toString $invoice.paymentTermsDays }}{{ end }}
-{{- if and (ne $paymentTermsDays "") (not (and (regexMatch "^[0-9]+$" $paymentTermsDays) (le (atoi $paymentTermsDays) 365))) }}
-{{- fail (printf "appSettings.invoice.paymentTermsDays %q is not supported. Use a whole number of days from 0 to 365." $paymentTermsDays) }}
-{{- end }}
-{{- $fleet := .Values.appSettings.fleet | default dict }}
-{{- $invoiceRunDay := "" }}
-{{- if kindIs "float64" $fleet.invoiceRunDay }}{{ $invoiceRunDay = ternary (toString (int64 $fleet.invoiceRunDay)) (toString $fleet.invoiceRunDay) (eq $fleet.invoiceRunDay (floor $fleet.invoiceRunDay)) }}{{ else if not (kindIs "invalid" $fleet.invoiceRunDay) }}{{ $invoiceRunDay = toString $fleet.invoiceRunDay }}{{ end }}
-{{- if and (ne $invoiceRunDay "") (not (and (regexMatch "^[0-9]+$" $invoiceRunDay) (ge (atoi $invoiceRunDay) 1) (le (atoi $invoiceRunDay) 28))) }}
-{{- fail (printf "appSettings.fleet.invoiceRunDay %q is not supported. Use a whole day of the month from 1 to 28." $invoiceRunDay) }}
-{{- end }}
-{{- $autocharge := .Values.appSettings.features.autochargeEnabled }}
-{{- if not (or (kindIs "bool" $autocharge) (kindIs "invalid" $autocharge) (eq (toString $autocharge) "")) }}
-{{- fail (printf "appSettings.features.autochargeEnabled %q is not supported. Use true, false, or \"\" to keep the value set in the dashboard." (toString $autocharge)) }}
-{{- end }}
-{{- $vdv463 := .Values.appSettings.features.vdv463Enabled }}
-{{- if not (or (kindIs "bool" $vdv463) (kindIs "invalid" $vdv463) (eq (toString $vdv463) "")) }}
-{{- fail (printf "appSettings.features.vdv463Enabled %q is not supported. Use true, false, or \"\" to keep the value set in the dashboard." (toString $vdv463)) }}
-{{- end }}
-{{- $stationUnits := .Values.appSettings.features.stationUnitsEnabled }}
-{{- if not (or (kindIs "bool" $stationUnits) (kindIs "invalid" $stationUnits) (eq (toString $stationUnits) "")) }}
-{{- fail (printf "appSettings.features.stationUnitsEnabled %q is not supported. Use true, false, or \"\" to keep the value set in the dashboard." (toString $stationUnits)) }}
-{{- end }}
-{{- $rfidSelfService := (.Values.appSettings.portal | default dict).rfidSelfServiceEnabled }}
-{{- if not (or (kindIs "bool" $rfidSelfService) (kindIs "invalid" $rfidSelfService) (eq (toString $rfidSelfService) "")) }}
-{{- fail (printf "appSettings.portal.rfidSelfServiceEnabled %q is not supported. Use true, false, or \"\" to keep the value set in the dashboard." (toString $rfidSelfService)) }}
-{{- end }}
-{{- $fleetCharging := (.Values.appSettings.fleetCharging | default dict).enabled }}
-{{- if not (or (kindIs "bool" $fleetCharging) (kindIs "invalid" $fleetCharging) (eq (toString $fleetCharging) "")) }}
-{{- fail (printf "appSettings.fleetCharging.enabled %q is not supported. Use true, false, or \"\" to keep the value set in the dashboard." (toString $fleetCharging)) }}
-{{- end }}
-{{- $creditReservationCents := "" }}
-{{- if kindIs "float64" $fleet.creditReservationCents }}{{ $creditReservationCents = ternary (toString (int64 $fleet.creditReservationCents)) (toString $fleet.creditReservationCents) (eq $fleet.creditReservationCents (floor $fleet.creditReservationCents)) }}{{ else if not (kindIs "invalid" $fleet.creditReservationCents) }}{{ $creditReservationCents = toString $fleet.creditReservationCents }}{{ end }}
-{{- if and (ne $creditReservationCents "") (not (and (regexMatch "^[0-9]+$" $creditReservationCents) (ge (atoi $creditReservationCents) 1) (le (atoi $creditReservationCents) 100000000))) }}
-{{- fail (printf "appSettings.fleet.creditReservationCents %q is not supported. Use a whole number of cents from 1 to 100000000." $creditReservationCents) }}
-{{- end }}
-{{- $pdf := .Values.appSettings.pdf | default dict }}
-{{- $pdfLogo := $pdf.logo | default "" | toString }}
-{{- if and (ne $pdfLogo "") (not (regexMatch "^data:image/(png;base64|svg\\+xml(;charset=[A-Za-z0-9-]+)?(;base64)?)," $pdfLogo)) }}
-{{- fail "appSettings.pdf.logo is not supported. Use a PNG or SVG data URI (data:image/png;base64,... or data:image/svg+xml;base64,...), or leave it empty." }}
-{{- end }}
-{{- if gt (len $pdfLogo) 700000 }}
-{{- fail "appSettings.pdf.logo is too large. Use a logo of at most 512 KB." }}
-{{- end }}
-{{- $pdfFooter := $pdf.footer | default "" | toString }}
-{{- if or (gt (len (regexFindAll "(?s)." $pdfFooter -1)) 500) (gt (len (splitList "\n" (trim $pdfFooter))) 5) }}
-{{- fail "appSettings.pdf.footer is not supported. Use plain text of at most 5 lines and 500 characters." }}
-{{- end }}
-{{- $company := .Values.appSettings.company | default dict }}
-{{- $removedSeller := dict "taxId" "company.vatId or company.taxNumber" "taxIdLabel" "company.vatIdLabel or company.taxNumberLabel" }}
-{{- range $field, $replacement := $removedSeller }}
-{{- $old := index $company $field }}
-{{- if and (not (kindIs "invalid" $old)) (ne (toString $old) "") }}
-{{- fail (printf "appSettings.company.%s was removed: set %s. Remove it from your values (with --reuse-values, add --set appSettings.company.%s=null)." $field $replacement $field) }}
-{{- end }}
-{{- end }}
-{{- $sellerLimits := dict "vatIdLabel" 40 "taxNumber" 32 "taxNumberLabel" 40 "registrationNumber" 100 "invoiceEmail" 254 "invoicePhone" 40 }}
-{{- range $field, $max := $sellerLimits }}
-{{- $value := index $company $field | default "" | toString }}
-{{- if or (regexMatch "[\\x00-\\x1f\\x7f]" $value) (gt (len (regexFindAll "(?s)." (trim $value) -1)) (int $max)) }}
-{{- fail (printf "appSettings.company.%s is not supported. Use one line of at most %d characters, or leave it empty." $field (int $max)) }}
-{{- end }}
-{{- end }}
-{{- $invoiceEmail := $company.invoiceEmail | default "" | toString | trim }}
-{{- if and (ne $invoiceEmail "") (not (regexMatch "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$" $invoiceEmail)) }}
-{{- fail (printf "appSettings.company.invoiceEmail %q is not supported. Use an email address, or leave it empty." $invoiceEmail) }}
-{{- end }}
-{{- $vatId := regexReplaceAll "\\s+" ($company.vatId | default "" | toString) "" | upper }}
-{{- if and (ne $vatId "") (not (regexMatch "^[A-Z]{2}[0-9A-Z+*]{2,14}$" $vatId)) }}
-{{- fail (printf "appSettings.company.vatId %q is not supported. Use a VAT ID with its country prefix (two letters, then 2 to 14 letters, digits, + or *), or leave it empty." $vatId) }}
-{{- end }}
-{{- $bankLimits := dict "bankAccountHolder" 70 "bankName" 100 }}
-{{- range $field, $max := $bankLimits }}
-{{- $value := index $company $field | default "" | toString }}
-{{- if or (regexMatch "[\\x00-\\x1f\\x7f]" $value) (gt (len (regexFindAll "(?s)." (trim $value) -1)) (int $max)) }}
-{{- fail (printf "appSettings.company.%s is not supported. Use one line of at most %d characters, or leave it empty." $field (int $max)) }}
-{{- end }}
-{{- end }}
-{{- $iban := regexReplaceAll "\\s+" ($company.iban | default "" | toString) "" | upper }}
-{{- if ne $iban "" }}
-{{- $ibanRemainder := -1 }}
-{{- if regexMatch "^[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}$" $iban }}
-{{- $letterValues := dict "A" 10 "B" 11 "C" 12 "D" 13 "E" 14 "F" 15 "G" 16 "H" 17 "I" 18 "J" 19 "K" 20 "L" 21 "M" 22 "N" 23 "O" 24 "P" 25 "Q" 26 "R" 27 "S" 28 "T" 29 "U" 30 "V" 31 "W" 32 "X" 33 "Y" 34 "Z" 35 }}
-{{- $ibanRemainder = 0 }}
-{{- range $char := regexFindAll "." (printf "%s%s" (substr 4 (len $iban) $iban) (substr 0 4 $iban)) -1 }}
-{{- if hasKey $letterValues $char }}{{ $ibanRemainder = mod (add (mul $ibanRemainder 100) (get $letterValues $char)) 97 }}{{ else }}{{ $ibanRemainder = mod (add (mul $ibanRemainder 10) (atoi $char)) 97 }}{{ end }}
-{{- end }}
-{{- end }}
-{{- if ne (int $ibanRemainder) 1 }}
-{{- fail (printf "appSettings.company.iban %q is not supported. Use a valid IBAN (ISO 13616 format and checksum), or leave it empty." $iban) }}
-{{- end }}
-{{- end }}
-{{- $bic := regexReplaceAll "\\s+" ($company.bic | default "" | toString) "" | upper }}
-{{- if and (ne $bic "") (not (regexMatch "^[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}([A-Z0-9]{3})?$" $bic)) }}
-{{- fail (printf "appSettings.company.bic %q is not supported. Use a BIC of 8 or 11 letters and digits, or leave it empty." $bic) }}
-{{- end }}
-{{- $driverDefaults := dict }}
-{{- $distanceUnit := .Values.appSettings.system.distanceUnit | default "" | toString | trim }}
-{{- if ne $distanceUnit "" }}
-{{- if not (has $distanceUnit (list "miles" "km")) }}
-{{- fail (printf "appSettings.system.distanceUnit %q is not supported. Use miles or km, or leave it empty." $distanceUnit) }}
-{{- end }}
-{{- $_ := set $driverDefaults "system.distanceUnit" $distanceUnit }}
-{{- end }}
-{{- $driverLanguage := .Values.appSettings.system.driverLanguage | default "" | toString | trim }}
-{{- if ne $driverLanguage "" }}
-{{- if not (has $driverLanguage (list "en" "de" "es" "zh" "zh-TW")) }}
-{{- fail (printf "appSettings.system.driverLanguage %q is not supported. Use en, de, es, zh or zh-TW, or leave it empty." $driverLanguage) }}
-{{- end }}
-{{- $_ := set $driverDefaults "system.driverLanguage" $driverLanguage }}
-{{- end }}
+{{- $platformSettings := dict }}
 {{- $updateCheck := (.Values.appSettings.system | default dict).updateCheckEnabled }}
 {{- if not (or (kindIs "bool" $updateCheck) (kindIs "invalid" $updateCheck) (eq (toString $updateCheck) "")) }}
 {{- fail (printf "appSettings.system.updateCheckEnabled %q is not supported. Use true, false, or \"\" to keep the value set in the dashboard." (toString $updateCheck)) }}
 {{- end }}
 {{- if kindIs "bool" $updateCheck }}
-{{- $_ := set $driverDefaults "system.updateCheckEnabled" $updateCheck }}
-{{- end }}
-{{- $chargerColors := dict }}
-{{- range $field := list "chargerColorAc" "chargerColorDc" }}
-{{- $color := index $company $field | default "" | toString | trim }}
-{{- if ne $color "" }}
-{{- if not (regexMatch "^#[0-9A-Fa-f]{6}$" $color) }}
-{{- fail (printf "appSettings.company.%s %q is not supported. Use # and 6 hex digits, for example #1f2937, or leave it empty to use the brand color." $field $color) }}
-{{- end }}
-{{- $_ := set $chargerColors (printf "company.%s" $field) (lower $color) }}
-{{- end }}
-{{- end }}
-{{- $epcQrEnabled := $invoice.epcQrEnabled }}
-{{- if not (or (kindIs "bool" $epcQrEnabled) (kindIs "invalid" $epcQrEnabled) (eq (toString $epcQrEnabled) "")) }}
-{{- fail (printf "appSettings.invoice.epcQrEnabled %q is not supported. Use true, false, or \"\" to keep the value set in the dashboard." (toString $epcQrEnabled)) }}
-{{- end }}
-{{- $attachPdf := $invoice.attachPdfToDriverEmail }}
-{{- if not (or (kindIs "bool" $attachPdf) (kindIs "invalid" $attachPdf) (eq (toString $attachPdf) "")) }}
-{{- fail (printf "appSettings.invoice.attachPdfToDriverEmail %q is not supported. Use true, false, or \"\" to keep the value set in the dashboard." (toString $attachPdf)) }}
-{{- end }}
-{{- $paymentQrFallback := $invoice.paymentQrFallback | default "" | toString }}
-{{- if or (regexMatch "[\\x00-\\x1f\\x7f]" $paymentQrFallback) (gt (len (regexFindAll "(?s)." (trim $paymentQrFallback) -1)) 300) }}
-{{- fail "appSettings.invoice.paymentQrFallback is not supported. Use one line of at most 300 characters, or leave it empty." }}
-{{- end }}
-{{- $paymentQrFallback = trim $paymentQrFallback }}
-{{- if and (regexMatch "^[A-Za-z][A-Za-z0-9+.-]*:" $paymentQrFallback) (not (regexMatch "(?i)^https://" $paymentQrFallback)) }}
-{{- fail "appSettings.invoice.paymentQrFallback is not supported. Use plain text or an https:// URL. Other URL schemes are refused." }}
-{{- end }}
-{{- $platformFeePercent := "" }}
-{{- if or (kindIs "float64" $payments.platformFeePercent) (kindIs "int64" $payments.platformFeePercent) (kindIs "int" $payments.platformFeePercent) }}{{ $platformFeePercent = printf "%f" (float64 $payments.platformFeePercent) }}{{ else if not (kindIs "invalid" $payments.platformFeePercent) }}{{ $platformFeePercent = toString $payments.platformFeePercent }}{{ end }}
-{{- if and (ne $platformFeePercent "") (not (and (regexMatch "^[0-9]+(\\.[0-9]+)?$" $platformFeePercent) (le (float64 $platformFeePercent) 100.0))) }}
-{{- fail (printf "appSettings.payments.platformFeePercent %v is not supported. Use a number from 0 to 100." $payments.platformFeePercent) }}
-{{- end }}
-{{- $simulated := .Values.appSettings.simulated | default dict }}
-{{- $simulatedResultMode := $simulated.resultMode | default "" | toString }}
-{{- if not (has $simulatedResultMode (list "" "sync" "async")) }}
-{{- fail (printf "appSettings.simulated.resultMode %q is not supported. Use sync or async." $simulatedResultMode) }}
-{{- end }}
-{{- $simulatedDelay := "" }}
-{{- if kindIs "float64" $simulated.asyncDelaySeconds }}{{ $simulatedDelay = ternary (toString (int64 $simulated.asyncDelaySeconds)) (toString $simulated.asyncDelaySeconds) (eq $simulated.asyncDelaySeconds (floor $simulated.asyncDelaySeconds)) }}{{ else if not (kindIs "invalid" $simulated.asyncDelaySeconds) }}{{ $simulatedDelay = toString $simulated.asyncDelaySeconds }}{{ end }}
-{{- if and (ne $simulatedDelay "") (not (and (regexMatch "^[0-9]+$" $simulatedDelay) (le (atoi $simulatedDelay) 3600))) }}
-{{- fail (printf "appSettings.simulated.asyncDelaySeconds %q is not supported. Use a whole number of seconds from 0 to 3600." $simulatedDelay) }}
-{{- end }}
-{{- $simulatedFailureRate := "" }}
-{{- if or (kindIs "float64" $simulated.randomFailureRate) (kindIs "int64" $simulated.randomFailureRate) (kindIs "int" $simulated.randomFailureRate) }}{{ $simulatedFailureRate = printf "%f" (float64 $simulated.randomFailureRate) }}{{ else if not (kindIs "invalid" $simulated.randomFailureRate) }}{{ $simulatedFailureRate = toString $simulated.randomFailureRate }}{{ end }}
-{{- if and (ne $simulatedFailureRate "") (not (and (regexMatch "^[0-9]+(\\.[0-9]+)?$" $simulatedFailureRate) (le (float64 $simulatedFailureRate) 1.0))) }}
-{{- fail (printf "appSettings.simulated.randomFailureRate %v is not supported. Use a number from 0 to 1." $simulated.randomFailureRate) }}
-{{- end }}
-{{- $paymentProvider := $payments.provider | default "" }}
-{{- $paymentProviders := list "none" "stripe" }}
-{{- if (.Values.payments | default dict).allowSimulatedProvider }}{{ $paymentProviders = append $paymentProviders "simulated" }}{{ end }}
-{{- if eq $paymentProvider "adyen" }}
-{{- fail "appSettings.payments.provider adyen cannot be set by the chart: this settings job runs while pods of the previous release can still run. Leave it empty and select Adyen in Settings > Payment after the upgrade." }}
-{{- end }}
-{{- if and (ne $paymentProvider "") (not (has $paymentProvider $paymentProviders)) }}
-{{- fail (printf "appSettings.payments.provider %q is not supported. Use %s." $paymentProvider (join ", " $paymentProviders)) }}
-{{- end }}
-{{- $adyen := .Values.appSettings.adyen | default dict }}
-{{- $adyenEnvironment := $adyen.environment | default "" }}
-{{- if and (ne $adyenEnvironment "") (not (has $adyenEnvironment (list "test" "live"))) }}
-{{- fail (printf "appSettings.adyen.environment %q is not supported. Use test or live." $adyenEnvironment) }}
-{{- end }}
-{{- $adyenLiveUrlPrefix := $adyen.liveUrlPrefix | default "" }}
-{{- if and (eq $adyenEnvironment "live") (eq $adyenLiveUrlPrefix "") }}
-{{- fail "appSettings.adyen.liveUrlPrefix is required when appSettings.adyen.environment is live." }}
-{{- end }}
-{{- if and (ne $adyenLiveUrlPrefix "") (not (regexMatch "^[a-z0-9]+-[A-Za-z0-9]+$" $adyenLiveUrlPrefix)) }}
-{{- fail (printf "appSettings.adyen.liveUrlPrefix %q is not an Adyen live URL prefix, for example 1797a841fbb37ca7-AdyenDemo." $adyenLiveUrlPrefix) }}
-{{- end }}
-{{- $adyenLiveRegion := $adyen.liveRegion | default "" }}
-{{- if and (ne $adyenLiveRegion "") (not (has $adyenLiveRegion (list "eu" "us" "au" "nea" "in"))) }}
-{{- fail (printf "appSettings.adyen.liveRegion %q is not supported. Use eu, us, au, nea, or in." $adyenLiveRegion) }}
-{{- end }}
-{{- $adyenAdjustment := "" }}
-{{- if not (kindIs "invalid" $adyen.authorisationAdjustment) }}{{ $adyenAdjustment = toString $adyen.authorisationAdjustment }}{{ end }}
-{{- if and (ne $adyenAdjustment "") (not (has $adyenAdjustment (list "true" "false"))) }}
-{{- fail (printf "appSettings.adyen.authorisationAdjustment %q is not supported. Use true or false." $adyenAdjustment) }}
+{{- $_ := set $platformSettings "system.updateCheckEnabled" $updateCheck }}
 {{- end }}
 {{- $mobileApp := (.Values.appSettings.mobile | default dict).app | default dict }}
 {{- $mobileUrlSchemes := $mobileApp.urlSchemes | default list }}
@@ -610,153 +208,6 @@
 {{- fail (printf "appSettings.mobile.app.androidPackageNames entry %q is not an Android application id, for example com.evtivity.driver." (toString $package)) }}
 {{- end }}
 {{- end }}
-{{- $stationLanguage := .Values.appSettings.stationMessage.language | default "" }}
-{{- if and (ne $stationLanguage "") (not (has $stationLanguage (list "en" "de" "es" "zh" "zh-TW"))) }}
-{{- fail (printf "appSettings.stationMessage.language %q is not supported. Use en, de, es, zh, or zh-TW." $stationLanguage) }}
-{{- end }}
-{{- $aiProviders := list "anthropic" "openai" "gemini" "deepseek" }}
-{{- range $section := list "chatbotAi" "supportAi" }}
-{{- $aiSection := get $.Values.appSettings $section | default dict }}
-{{- range $key := list "temperature" "topP" "topK" }}
-{{- if and (hasKey $aiSection $key) (not (kindIs "invalid" (get $aiSection $key))) (ne (toString (get $aiSection $key)) "") }}
-{{- fail (printf "appSettings.%s.%s was removed: AI models take a reasoning effort instead of sampling parameters. Remove it from your values (with --reuse-values, add --set appSettings.%s.%s=null) and set appSettings.%s.effort (low, medium, or high) if needed." $section $key $section $key $section) }}
-{{- end }}
-{{- end }}
-{{- $aiProvider := $aiSection.provider | default "" | toString }}
-{{- if and (ne $aiProvider "") (not (has $aiProvider $aiProviders)) }}
-{{- fail (printf "appSettings.%s.provider %q is not supported. Use anthropic, openai, gemini, or deepseek." $section $aiProvider) }}
-{{- end }}
-{{- $aiEffort := $aiSection.effort | default "" | toString }}
-{{- if and (ne $aiEffort "") (not (has $aiEffort (list "low" "medium" "high"))) }}
-{{- fail (printf "appSettings.%s.effort %q is not supported. Use low, medium, or high." $section $aiEffort) }}
-{{- end }}
-{{- end }}
-{{- $supportAiTone := (.Values.appSettings.supportAi | default dict).tone | default "" | toString }}
-{{- if and (ne $supportAiTone "") (not (has $supportAiTone (list "professional" "friendly" "formal"))) }}
-{{- fail (printf "appSettings.supportAi.tone %q is not supported. Use professional, friendly, or formal." $supportAiTone) }}
-{{- end }}
-{{- $sensitiveSettings :=.Values.appSettings.sensitive | default dict }}
-{{- range $key := list "chatbotAiApiKey" "supportAiApiKey" }}
-{{- if and (hasKey $sensitiveSettings $key) (not (kindIs "invalid" (get $sensitiveSettings $key))) (ne (toString (get $sensitiveSettings $key)) "") }}
-{{- fail (printf "appSettings.sensitive.%s was removed: every AI feature shares one API key per provider. Remove it from your values (with --reuse-values, add --set appSettings.sensitive.%s=null) and set appSettings.sensitive.aiAnthropicApiKey, aiOpenaiApiKey, aiGeminiApiKey, or aiDeepseekApiKey for your provider." $key $key) }}
-{{- end }}
-{{- end }}
-{{- $ai := .Values.appSettings.ai | default dict }}
-{{- $aiBaseUrls := dict }}
-{{- range $provider := $aiProviders }}
-{{- $aiBaseUrl := (get $ai $provider | default dict).baseUrl | default "" | toString }}
-{{- if and (ne $aiBaseUrl "") (not (hasPrefix "https://" $aiBaseUrl)) }}
-{{- fail (printf "appSettings.ai.%s.baseUrl %q is not supported. Use an https:// URL, or leave it empty for the provider's public API." $provider $aiBaseUrl) }}
-{{- end }}
-{{- $_ := set $aiBaseUrls (printf "ai.%s.baseUrl" $provider) $aiBaseUrl }}
-{{- end }}
-{{- $aiRateLimit := $ai.rateLimit | default dict }}
-{{- $aiBudget := $ai.budget | default dict }}
-{{- $aiAttachments := $ai.attachments | default dict }}
-{{- $aiMcp := $ai.mcp | default dict }}
-{{- if and (hasKey $aiMcp "proposalTtlMinutes") (not (kindIs "invalid" $aiMcp.proposalTtlMinutes)) (ne (toString $aiMcp.proposalTtlMinutes) "") }}
-{{- fail "appSettings.ai.mcp.proposalTtlMinutes was removed: MCP writes no longer become proposals. Remove it from your values (with --reuse-values, add --set appSettings.ai.mcp.proposalTtlMinutes=null) and set appSettings.ai.mcp.allowWrites (true or false) if needed." }}
-{{- end }}
-{{- $opsAi := .Values.appSettings.opsAi | default dict }}
-{{- $driverAi := .Values.appSettings.driverAi | default dict }}
-{{- $aiInsights := .Values.appSettings.aiInsights | default dict }}
-{{- $aiWorkers := .Values.appSettings.aiWorkers | default dict }}
-{{- $aiStuckSessions := $aiWorkers.stuckSessions | default dict }}
-{{- $aiNumberInputs := list (list "ai.rateLimit.userPerMinute" $aiRateLimit.userPerMinute 1 1000) (list "ai.rateLimit.sitePerMinute" $aiRateLimit.sitePerMinute 1 100000) (list "ai.budget.userDailyTokens" $aiBudget.userDailyTokens 0 10000000000) (list "ai.maxToolCallsPerTurn" $ai.maxToolCallsPerTurn 1 100) (list "ai.attachments.maxBytes" $aiAttachments.maxBytes 1 33554432) (list "ai.attachments.maxPerMessage" $aiAttachments.maxPerMessage 1 20) }}
-{{- $aiNumberInputs = concat $aiNumberInputs (list (list "ai.budget.companyMonthlyTokens" $aiBudget.companyMonthlyTokens 0 1000000000000) (list "ai.budget.siteMonthlyTokens" $aiBudget.siteMonthlyTokens 0 1000000000000) (list "ai.budget.siteDailyTokens" $aiBudget.siteDailyTokens 0 10000000000) (list "ai.budget.warnPercent" $aiBudget.warnPercent 1 100)) }}
-{{- $aiNumberInputs = concat $aiNumberInputs (list (list "ai.mcp.rateLimitPerMinute" $aiMcp.rateLimitPerMinute 1 10000) (list "ai.mcp.dailyCallsPerKey" $aiMcp.dailyCallsPerKey 1 10000000)) }}
-{{- $aiNumberInputs = concat $aiNumberInputs (list (list "aiInsights.debounceSeconds" $aiInsights.debounceSeconds 0 3600) (list "aiInsights.cooldownMinutes" $aiInsights.cooldownMinutes 1 10080) (list "aiInsights.siteIncidentThreshold" $aiInsights.siteIncidentThreshold 2 1000) (list "aiInsights.maxPerSitePerDay" $aiInsights.maxPerSitePerDay 1 10000) (list "aiInsights.expireAfterDays" $aiInsights.expireAfterDays 1 365)) }}
-{{- $aiNumberInputs = concat $aiNumberInputs (list (list "aiWorkers.stuckSessions.idleMinutes" $aiStuckSessions.idleMinutes 15 1440) (list "aiWorkers.stuckSessions.offlineEndAfterHours" $aiStuckSessions.offlineEndAfterHours 1 720) (list "aiWorkers.proposalTtlHours" $aiWorkers.proposalTtlHours 1 168)) }}
-{{- $aiNumberInputs = concat $aiNumberInputs (list (list "driverAi.maxCasesPerDriverPerDay" $driverAi.maxCasesPerDriverPerDay 1 100) (list "driverAi.feedbackTimeoutHours" $driverAi.feedbackTimeoutHours 1 168) (list "ai.budget.driverDailyTokens" $aiBudget.driverDailyTokens 0 10000000000) (list "ai.rateLimit.driverPerMinute" $aiRateLimit.driverPerMinute 1 1000)) }}
-{{- $aiNumbers := dict }}
-{{- range $input := $aiNumberInputs }}
-{{- $aiName := index $input 0 }}
-{{- $aiValue := index $input 1 }}
-{{- $aiMin := index $input 2 }}
-{{- $aiMax := index $input 3 }}
-{{- $aiText := "" }}
-{{- if kindIs "float64" $aiValue }}{{ $aiText = ternary (toString (int64 $aiValue)) (toString $aiValue) (eq $aiValue (floor $aiValue)) }}{{ else if not (kindIs "invalid" $aiValue) }}{{ $aiText = toString $aiValue }}{{ end }}
-{{- if and (ne $aiText "") (not (and (regexMatch "^[0-9]{1,13}$" $aiText) (ge (atoi $aiText) $aiMin) (le (atoi $aiText) $aiMax))) }}
-{{- fail (printf "appSettings.%s %q is not supported. Use a whole number from %d to %d." $aiName $aiText $aiMin $aiMax) }}
-{{- end }}
-{{- $_ := set $aiNumbers $aiName $aiText }}
-{{- end }}
-{{- $aiBoolInputs := list (list "opsAi.enabled" $opsAi.enabled) (list "aiInsights.station.enabled" ($aiInsights.station | default dict).enabled) (list "aiInsights.session.enabled" ($aiInsights.session | default dict).enabled) (list "aiInsights.authorization.enabled" ($aiInsights.authorization | default dict).enabled) }}
-{{- $aiBoolInputs = concat $aiBoolInputs (list (list "aiWorkers.networkSummary.enabled" ($aiWorkers.networkSummary | default dict).enabled) (list "aiWorkers.stuckSessions.enabled" $aiStuckSessions.enabled) (list "aiWorkers.stuckSessions.useModel" $aiStuckSessions.useModel) (list "aiWorkers.tariffAnomalies.enabled" ($aiWorkers.tariffAnomalies | default dict).enabled) (list "ai.mcp.enabled" $aiMcp.enabled) (list "ai.mcp.allowWrites" $aiMcp.allowWrites)) }}
-{{- $aiBoolInputs = concat $aiBoolInputs (list (list "driverAi.enabled" $driverAi.enabled) (list "aiInsights.reservation.enabled" ($aiInsights.reservation | default dict).enabled)) }}
-{{- $aiBools := dict }}
-{{- range $input := $aiBoolInputs }}
-{{- $aiName := index $input 0 }}
-{{- $aiValue := index $input 1 }}
-{{- $aiText := "" }}
-{{- if not (kindIs "invalid" $aiValue) }}{{ $aiText = toString $aiValue }}{{ end }}
-{{- if not (has $aiText (list "" "true" "false")) }}
-{{- fail (printf "appSettings.%s %q is not supported. Use true or false, or leave it empty." $aiName $aiText) }}
-{{- end }}
-{{- $_ := set $aiBools $aiName $aiText }}
-{{- end }}
-{{- $aiLanguages := list "en" "de" "es" "zh" "zh-TW" }}
-{{- $aiEnumInputs := list (list "opsAi.provider" $opsAi.provider $aiProviders) (list "opsAi.effort" $opsAi.effort (list "low" "medium" "high")) (list "aiInsights.primaryLanguage" $aiInsights.primaryLanguage $aiLanguages) (list "driverAi.provider" $driverAi.provider $aiProviders) (list "driverAi.effort" $driverAi.effort (list "low" "medium" "high")) }}
-{{- $aiEnums := dict }}
-{{- range $input := $aiEnumInputs }}
-{{- $aiName := index $input 0 }}
-{{- $aiText := index $input 1 | default "" | toString }}
-{{- $aiAllowed := index $input 2 }}
-{{- if and (ne $aiText "") (not (has $aiText $aiAllowed)) }}
-{{- fail (printf "appSettings.%s %q is not supported. Use %s, or leave it empty." $aiName $aiText (join ", " $aiAllowed)) }}
-{{- end }}
-{{- $_ := set $aiEnums $aiName $aiText }}
-{{- end }}
-{{- $aiMcpOrigins := $aiMcp.allowedOrigins }}
-{{- if kindIs "slice" $aiMcpOrigins }}
-{{- if gt (len $aiMcpOrigins) 50 }}
-{{- fail "appSettings.ai.mcp.allowedOrigins has more than 50 entries. Use at most 50 origins." }}
-{{- end }}
-{{- range $origin := $aiMcpOrigins }}
-{{- if not (regexMatch "^https?://(\\[[0-9A-Fa-f:.]+\\]|[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)(:[0-9]{1,5})?$" (toString $origin)) }}
-{{- fail (printf "appSettings.ai.mcp.allowedOrigins entry %q is not an origin. Use scheme://host[:port] with http or https and no path, for example https://agent.example.com." (toString $origin)) }}
-{{- end }}
-{{- end }}
-{{- else if not (or (kindIs "invalid" $aiMcpOrigins) (eq (toString $aiMcpOrigins) "")) }}
-{{- fail "appSettings.ai.mcp.allowedOrigins must be a list of origins, for example [https://agent.example.com], or empty to keep the dashboard value." }}
-{{- end }}
-{{- /* Station data plans: appSettings.ocpp holds the Wi-Fi or wired plan (AC for the charging keys), ocpp.dc its DC charging values, ocpp.cellular the Cellular plan (with cellular.dc). An empty value is not rendered, so the dashboard value stays. Intervals are checked against the ranges the API accepts. */}}
-{{- $ocppValues := .Values.appSettings.ocpp | default dict }}
-{{- $ocppCellular := $ocppValues.cellular | default dict }}
-{{- $ocppGroups := dict "" $ocppValues "dc." ($ocppValues.dc | default dict) "cellular." $ocppCellular "cellular.dc." ($ocppCellular.dc | default dict) }}
-{{- $ocppPlanSettings := dict }}
-{{- range $spec := list (list "" "heartbeatInterval" 30 86400 false) (list "" "csmsPingInterval" 30 3600 false) (list "" "meterValueInterval" 5 3600 false) (list "" "clockAlignedInterval" 60 86400 true) (list "dc." "meterValueInterval" 5 3600 false) (list "cellular." "heartbeatInterval" 30 86400 false) (list "cellular." "csmsPingInterval" 30 3600 false) (list "cellular." "meterValueInterval" 5 3600 false) (list "cellular." "clockAlignedInterval" 60 86400 true) (list "cellular.dc." "meterValueInterval" 5 3600 false) }}
-{{- $prefix := index $spec 0 }}
-{{- $name := index $spec 1 }}
-{{- $min := index $spec 2 }}
-{{- $max := index $spec 3 }}
-{{- $zero := index $spec 4 }}
-{{- $raw := index (index $ocppGroups $prefix) $name }}
-{{- $text := "" }}
-{{- if kindIs "float64" $raw }}{{ $text = ternary (toString (int64 $raw)) (toString $raw) (eq $raw (floor $raw)) }}{{ else if not (kindIs "invalid" $raw) }}{{ $text = toString $raw }}{{ end }}
-{{- if ne $text "" }}
-{{- $ok := false }}
-{{- if regexMatch "^[0-9]+$" $text }}
-{{- $n := atoi $text }}
-{{- $ok = or (and $zero (eq $n 0)) (and (ge $n $min) (le $n $max)) }}
-{{- end }}
-{{- if not $ok }}
-{{- fail (printf "appSettings.ocpp.%s%s %q is not supported. Use a whole number of seconds from %s%d to %d, or \"\" to keep the value set in the dashboard." $prefix $name $text (ternary "0 or " "" $zero) $min $max) }}
-{{- end }}
-{{- $_ := set $ocppPlanSettings (printf "ocpp.%s%s" $prefix $name) (atoi $text) }}
-{{- end }}
-{{- end }}
-{{- range $spec := list (list "" "sampledMeasurands") (list "" "alignedMeasurands") (list "" "txEndedMeasurands") (list "dc." "sampledMeasurands") (list "cellular." "sampledMeasurands") (list "cellular." "alignedMeasurands") (list "cellular." "txEndedMeasurands") (list "cellular.dc." "sampledMeasurands") }}
-{{- $prefix := index $spec 0 }}
-{{- $name := index $spec 1 }}
-{{- $raw := index (index $ocppGroups $prefix) $name }}
-{{- if and (not (kindIs "invalid" $raw)) (ne (toString $raw) "") }}
-{{- if not (regexMatch "^[A-Za-z.]+(,[A-Za-z.]+)*$" (toString $raw)) }}
-{{- fail (printf "appSettings.ocpp.%s%s %q is not supported. Use a comma-separated list of OCPP measurands without spaces, for example Energy.Active.Import.Register,Power.Active.Import, or \"\" to keep the value set in the dashboard." $prefix $name (toString $raw)) }}
-{{- end }}
-{{- $_ := set $ocppPlanSettings (printf "ocpp.%s%s" $prefix $name) (toString $raw) }}
-{{- end }}
-{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -766,121 +217,12 @@ metadata:
 data:
   settings.json: |
     {
-      "system.name": {{ .Values.appSettings.system.name | toJson }},
-      "system.timezone": {{ .Values.appSettings.system.timezone | toJson }},
-      {{- range $key, $value := $driverDefaults }}
+      {{- range $key, $value := $platformSettings }}
       {{ $key | toJson }}: {{ $value | toJson }},
       {{- end }}
-      {{- range $key, $value := $ocppPlanSettings }}
-      {{ $key | toJson }}: {{ $value | toJson }},
-      {{- end }}
-      "ocpp.connectionTimeout": {{ .Values.appSettings.ocpp.connectionTimeout | toJson }},
-      "ocpp.resetRetries": {{ .Values.appSettings.ocpp.resetRetries | toJson }},
-      "ocpp.offlineCommandTtlHours": {{ .Values.appSettings.ocpp.offlineCommandTtlHours | toJson }},
-      "ocpp.registrationPolicy": {{ .Values.appSettings.ocpp.registrationPolicy | toJson }},
-      "ocpp.commandRetryMaxAttempts": {{ .Values.appSettings.ocpp.commandRetryMaxAttempts | toJson }},
-      "ocpp.commandRetryBaseDelayMs": {{ .Values.appSettings.ocpp.commandRetryBaseDelayMs | toJson }},
-      "ocpp.commandRetryMaxDelayMs": {{ .Values.appSettings.ocpp.commandRetryMaxDelayMs | toJson }},
-      "company.name": {{ .Values.appSettings.company.name | toJson }},
-      "company.currency": {{ .Values.appSettings.company.currency | toJson }},
-      "company.priceDisplay": {{ .Values.appSettings.company.priceDisplay | default "" | toJson }},
-      "company.taxBasis": {{ .Values.appSettings.company.taxBasis | default "" | toJson }},
-      "company.weekStart": {{ .Values.appSettings.company.weekStart | default "" | toJson }},
-      "company.contactEmail": {{ .Values.appSettings.company.contactEmail | toJson }},
-      "company.supportEmail": {{ .Values.appSettings.company.supportEmail | toJson }},
-      "company.supportPhone": {{ .Values.appSettings.company.supportPhone | toJson }},
-      "company.street": {{ .Values.appSettings.company.street | toJson }},
-      "company.city": {{ .Values.appSettings.company.city | toJson }},
-      "company.state": {{ .Values.appSettings.company.state | toJson }},
-      "company.zip": {{ .Values.appSettings.company.zip | toJson }},
-      "company.country": {{ .Values.appSettings.company.country | toJson }},
-      "company.vatId": {{ $vatId | toJson }},
-      "company.vatIdLabel": {{ $company.vatIdLabel | default "" | toString | trim | toJson }},
-      "company.taxNumber": {{ $company.taxNumber | default "" | toString | trim | toJson }},
-      "company.taxNumberLabel": {{ $company.taxNumberLabel | default "" | toString | trim | toJson }},
-      "company.registrationNumber": {{ .Values.appSettings.company.registrationNumber | default "" | toString | trim | toJson }},
-      "company.invoiceEmail": {{ .Values.appSettings.company.invoiceEmail | default "" | toString | trim | toJson }},
-      "company.invoicePhone": {{ .Values.appSettings.company.invoicePhone | default "" | toString | trim | toJson }},
-      "company.bankAccountHolder": {{ $company.bankAccountHolder | default "" | toString | trim | toJson }},
-      "company.iban": {{ $iban | toJson }},
-      "company.bic": {{ $bic | toJson }},
-      "company.bankName": {{ $company.bankName | default "" | toString | trim | toJson }},
-      "company.metaDescription": {{ .Values.appSettings.company.metaDescription | toJson }},
-      "company.metaKeywords": {{ .Values.appSettings.company.metaKeywords | toJson }},
-      "company.ogImage": {{ .Values.appSettings.company.ogImage | toJson }},
-      "company.portalUrl": {{ .Values.appSettings.company.portalUrl | toJson }},
-      "company.themeColor": {{ .Values.appSettings.company.themeColor | toJson }},
-      {{- range $key, $value := $chargerColors }}
-      {{ $key | toJson }}: {{ $value | toJson }},
-      {{- end }}
-      "pricing.splitBillingEnabled": {{ .Values.appSettings.pricing.splitBillingEnabled | toJson }},
-      "stationMessage.enabled": {{ .Values.appSettings.stationMessage.enabled | toJson }},
-      "stationMessage.pricingFormat": {{ .Values.appSettings.stationMessage.pricingFormat | toJson }},
-      "stationMessage.charging.refreshSeconds": {{ .Values.appSettings.stationMessage.chargingRefreshSeconds | toJson }},
-      "stationMessage.brandLine": {{ .Values.appSettings.stationMessage.brandLine | toJson }},
-      "stationMessage.language": {{ .Values.appSettings.stationMessage.language | default "" | toJson }},
-      "maintenance.defaultMessageTemplate": {{ .Values.appSettings.maintenance.defaultMessageTemplate | toJson }},
-      "idling.gracePeriodMinutes": {{ .Values.appSettings.idling.gracePeriodMinutes | toJson }},
-      "prepaid.lowCreditThresholdCents": {{ atoi $lowCreditThresholdCents }},
-      "invoice.paymentTermsDays": {{ if eq $paymentTermsDays "" }}""{{ else }}{{ atoi $paymentTermsDays }}{{ end }},
-      "invoice.epcQrEnabled": {{ if kindIs "bool" $epcQrEnabled }}{{ $epcQrEnabled | toJson }}{{ else }}""{{ end }},
-      "invoice.paymentQrFallback": {{ $paymentQrFallback | toJson }},
-      "invoice.attachPdfToDriverEmail": {{ if kindIs "bool" $attachPdf }}{{ $attachPdf | toJson }}{{ else }}""{{ end }},
-      "pdf.logo": {{ $pdfLogo | toJson }},
-      "pdf.footer": {{ $pdfFooter | toJson }},
-      "session.staleTimeoutHours": {{ .Values.appSettings.session.staleTimeoutHours | toJson }},
-      "session.evConnectionTimeoutSeconds": {{ .Values.appSettings.session.evConnectionTimeoutSeconds | toJson }},
-      "notifications.emailEnabled": {{ .Values.appSettings.notifications.emailEnabled | toJson }},
-      "notifications.webhookAllowedPrivateHosts": {{ .Values.appSettings.notifications.webhookAllowedPrivateHosts | toJson }},
-      "sustainability.gridEmissionFactor": {{ .Values.appSettings.sustainability.gridEmissionFactor | toJson }},
-      "sustainability.evEfficiency": {{ .Values.appSettings.sustainability.evEfficiency | toJson }},
-      "sustainability.gasolineEmissionFactor": {{ .Values.appSettings.sustainability.gasolineEmissionFactor | toJson }},
-      "sustainability.avgMpg": {{ .Values.appSettings.sustainability.avgMpg | toJson }},
-      "googleMaps.defaultLat": {{ .Values.appSettings.googleMaps.defaultLat | toJson }},
-      "googleMaps.defaultLng": {{ .Values.appSettings.googleMaps.defaultLng | toJson }},
-      "googleMaps.defaultZoom": {{ .Values.appSettings.googleMaps.defaultZoom | toJson }},
-      "roaming.enabled": {{ .Values.appSettings.features.roamingEnabled | toJson }},
-      "pnc.enabled": {{ .Values.appSettings.features.pncEnabled | toJson }},
-      "reservation.enabled": {{ .Values.appSettings.features.reservationEnabled | toJson }},
-      "reservation.bufferMinutes": {{ .Values.appSettings.features.reservationBufferMinutes | toJson }},
-      "reservation.cancellationWindowMinutes": {{ .Values.appSettings.features.reservationCancellationWindowMinutes | toJson }},
-      "reservation.cancellationFeeCents": {{ .Values.appSettings.features.reservationCancellationFeeCents | toJson }},
-      "fleet.enabled": {{ .Values.appSettings.features.fleetEnabled | toJson }},
-      "fleet.creditReservationCents": {{ if eq $creditReservationCents "" }}""{{ else }}{{ atoi $creditReservationCents }}{{ end }},
-      "fleet.invoiceRunDay": {{ if eq $invoiceRunDay "" }}""{{ else }}{{ atoi $invoiceRunDay }}{{ end }},
-      {{- if kindIs "bool" $fleetCharging }}
-      "fleetCharging.enabled": {{ $fleetCharging | toJson }},
-      {{- end }}
-      "support.enabled": {{ .Values.appSettings.features.supportEnabled | toJson }},
-      "guest.enabled": {{ .Values.appSettings.features.guestEnabled | toJson }},
+      "notifications.webhookAllowedPrivateHosts": {{ (.Values.appSettings.notifications | default dict).webhookAllowedPrivateHosts | default list | toJson }},
       "guest.startsPerIpPerHour": {{ if eq $guestStartsPerIpPerHour "" }}""{{ else }}{{ atoi $guestStartsPerIpPerHour }}{{ end }},
       "guest.declinesPerIpPerHour": {{ if eq $guestDeclinesPerIpPerHour "" }}""{{ else }}{{ atoi $guestDeclinesPerIpPerHour }}{{ end }},
-      "autocharge.enabled": {{ if kindIs "bool" $autocharge }}{{ $autocharge | toJson }}{{ else }}""{{ end }},
-      {{- if kindIs "bool" $vdv463 }}
-      "vdv463.enabled": {{ $vdv463 | toJson }},
-      {{- end }}
-      {{- if kindIs "bool" $stationUnits }}
-      "stationUnits.enabled": {{ $stationUnits | toJson }},
-      {{- end }}
-      "security.autoDisableOnCritical": {{ .Values.appSettings.security.autoDisableOnCritical | toJson }},
-      "security.recaptcha.enabled": {{ .Values.appSettings.security.recaptchaEnabled | toJson }},
-      "security.recaptcha.threshold": {{ .Values.appSettings.security.recaptchaThreshold | toJson }},
-      "security.mfa.emailEnabled": {{ .Values.appSettings.security.mfaEmailEnabled | toJson }},
-      "security.mfa.totpEnabled": {{ .Values.appSettings.security.mfaTotpEnabled | toJson }},
-      "security.mfa.smsEnabled": {{ .Values.appSettings.security.mfaSmsEnabled | toJson }},
-      {{- range $key, $value := $securitySettings }}
-      {{ $key | toJson }}: {{ $value | toJson }},
-      {{- end }}
-      {{- range $key, $value := $simSettings }}
-      {{ $key | toJson }}: {{ $value | toJson }},
-      {{- end }}
-      {{- range $key, $value := $terminalSettings }}
-      {{ $key | toJson }}: {{ $value | toJson }},
-      {{- end }}
-      "portal.registrationEnabled": {{ .Values.appSettings.portal.registrationEnabled | toJson }},
-      {{- if kindIs "bool" $rfidSelfService }}
-      "portal.rfidSelfServiceEnabled": {{ $rfidSelfService | toJson }},
-      {{- end }}
       "mobile.attestation.enabled": {{ .Values.appSettings.mobile.attestation.enabled | toJson }},
       "mobile.attestation.ios.teamId": {{ .Values.appSettings.mobile.attestation.iosTeamId | toJson }},
       "mobile.attestation.ios.bundleId": {{ .Values.appSettings.mobile.attestation.iosBundleId | toJson }},
@@ -890,77 +232,9 @@ data:
       "mobile.attestation.android.serviceAccountEnc": {{ .Values.appSettings.mobile.attestation.androidServiceAccount | toJson }},
       "mobile.app.urlSchemes": {{ $mobileUrlSchemes | toJson }},
       "mobile.app.androidPackageNames": {{ $mobileAndroidPackages | toJson }},
-      "pnc.provider": {{ .Values.appSettings.pnc.provider | toJson }},
-      "pnc.expirationWarningDays": {{ .Values.appSettings.pnc.expirationWarningDays | toJson }},
-      "pnc.expirationCriticalDays": {{ .Values.appSettings.pnc.expirationCriticalDays | toJson }},
-      "pnc.ocsp.allowedPrivateHosts": {{ .Values.appSettings.pnc.ocspAllowedPrivateHosts | toJson }},
-      "pnc.local.emaidCountry": {{ .Values.appSettings.pnc.localEmaidCountry | toJson }},
-      "pnc.local.emaidProviderId": {{ .Values.appSettings.pnc.localEmaidProviderId | toJson }},
-      "smtp.host": {{ .Values.appSettings.smtp.host | toJson }},
-      "smtp.port": {{ .Values.appSettings.smtp.port | toJson }},
-      "smtp.username": {{ .Values.appSettings.smtp.username | toJson }},
-      "smtp.from": {{ .Values.appSettings.smtp.from | toJson }},
-      "ftp.host": {{ .Values.appSettings.ftp.host | toJson }},
-      "ftp.port": {{ .Values.appSettings.ftp.port | toJson }},
-      "ftp.username": {{ .Values.appSettings.ftp.username | toJson }},
-      "ftp.path": {{ .Values.appSettings.ftp.path | toJson }},
-      "s3.bucket": {{ $s3Values.bucket | default "" | toJson }},
-      "s3.region": {{ $s3Values.region | default "" | toJson }},
       {{- range $key, $value := $storageSettings }}
       {{ $key | toJson }}: {{ $value | toJson }},
       {{- end }}
-      "payments.provider": {{ $paymentProvider | toJson }},
-      "payments.preAuthAmountCents": {{ if eq $preAuthAmountCents "" }}""{{ else }}{{ atoi $preAuthAmountCents }}{{ end }},
-      "payments.platformFeePercent": {{ if eq $platformFeePercent "" }}""{{ else }}{{ float64 $platformFeePercent | toJson }}{{ end }},
-      "simulated.resultMode": {{ $simulatedResultMode | toJson }},
-      "simulated.asyncDelaySeconds": {{ if eq $simulatedDelay "" }}""{{ else }}{{ atoi $simulatedDelay }}{{ end }},
-      "simulated.randomFailureRate": {{ if eq $simulatedFailureRate "" }}""{{ else }}{{ float64 $simulatedFailureRate | toJson }}{{ end }},
-      "adyen.merchantAccount": {{ $adyen.merchantAccount | default "" | toJson }},
-      "adyen.clientKey": {{ $adyen.clientKey | default "" | toJson }},
-      "adyen.environment": {{ $adyenEnvironment | toJson }},
-      "adyen.liveUrlPrefix": {{ $adyenLiveUrlPrefix | toJson }},
-      "adyen.liveRegion": {{ $adyenLiveRegion | toJson }},
-      "adyen.webhookUsername": {{ $adyen.webhookUsername | default "" | toJson }},
-      "adyen.authorisationAdjustment": {{ if eq $adyenAdjustment "" }}""{{ else }}{{ eq $adyenAdjustment "true" }}{{ end }},
-      "sso.enabled": {{ .Values.appSettings.sso.enabled | toJson }},
-      "sso.provider": {{ .Values.appSettings.sso.provider | toJson }},
-      "sso.entryPoint": {{ .Values.appSettings.sso.entryPoint | toJson }},
-      "sso.issuer": {{ .Values.appSettings.sso.issuer | toJson }},
-      "sso.autoProvision": {{ .Values.appSettings.sso.autoProvision | toJson }},
-      "sso.defaultRoleId": {{ .Values.appSettings.sso.defaultRoleId | toJson }},
-      "sso.attributeMapping": {{ .Values.appSettings.sso.attributeMapping | toJson }},
-      "supportAi.enabled": {{ .Values.appSettings.supportAi.enabled | toJson }},
-      "supportAi.provider": {{ .Values.appSettings.supportAi.provider | toJson }},
-      "supportAi.model": {{ .Values.appSettings.supportAi.model | toJson }},
-      "supportAi.effort": {{ .Values.appSettings.supportAi.effort | default "" | toJson }},
-      "supportAi.systemPrompt": {{ .Values.appSettings.supportAi.systemPrompt | toJson }},
-      "supportAi.tone": {{ .Values.appSettings.supportAi.tone | toJson }},
-      "smartCharging.iso15118Enabled": {{ .Values.appSettings.smartCharging.iso15118Enabled | toJson }},
-      "smartCharging.defaultMaxPowerW": {{ .Values.appSettings.smartCharging.defaultMaxPowerW | toJson }},
-      "sentry.enabled": {{ .Values.appSettings.sentry.enabled | toJson }},
-      "sentry.environment": {{ .Values.appSettings.sentry.environment | toJson }},
-      "chatbotAi.enabled": {{ .Values.appSettings.chatbotAi.enabled | toJson }},
-      "chatbotAi.provider": {{ .Values.appSettings.chatbotAi.provider | toJson }},
-      "chatbotAi.model": {{ .Values.appSettings.chatbotAi.model | toJson }},
-      "chatbotAi.effort": {{ .Values.appSettings.chatbotAi.effort | default "" | toJson }},
-      "chatbotAi.systemPrompt": {{ .Values.appSettings.chatbotAi.systemPrompt | toJson }},
-      "opsAi.model": {{ $opsAi.model | default "" | toString | toJson }},
-      "opsAi.systemPrompt": {{ $opsAi.systemPrompt | default "" | toString | toJson }},
-      "driverAi.model": {{ $driverAi.model | default "" | toString | toJson }},
-      "driverAi.systemPrompt": {{ $driverAi.systemPrompt | default "" | toString | toJson }},
-      "ai.mcp.allowedOrigins": {{ if kindIs "slice" $aiMcpOrigins }}{{ $aiMcpOrigins | toJson }}{{ else }}""{{ end }},
-      {{- range $key, $value := $aiEnums }}
-      {{ $key | toJson }}: {{ $value | toJson }},
-      {{- end }}
-      {{- range $key, $value := $aiBools }}
-      {{ $key | toJson }}: {{ if eq $value "" }}""{{ else }}{{ $value }}{{ end }},
-      {{- end }}
-      {{- range $key, $value := $aiBaseUrls }}
-      {{ $key | toJson }}: {{ $value | toJson }},
-      {{- end }}
-      {{- $aiNumberKeys := keys $aiNumbers | sortAlpha }}
-      {{- range $index, $key := $aiNumberKeys }}
-      {{- $value := get $aiNumbers $key }}
-      {{ $key | toJson }}: {{ if eq $value "" }}""{{ else }}{{ atoi $value }}{{ end }}{{ if lt (add1 $index) (len $aiNumberKeys) }},{{ end }}
-      {{- end }}
+      "s3.bucket": {{ $s3Values.bucket | default "" | toJson }},
+      "s3.region": {{ $s3Values.region | default "" | toJson }}
     }

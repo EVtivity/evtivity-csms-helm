@@ -434,3 +434,72 @@ relying party from. Only while api.env.webauthnRpId is set.
 {{- end }}
 {{- end }}
 {{- end }}
+
+
+{{/*
+The values paths under .value that hold a value: one path per line. An empty
+string, null, an empty list and an empty map hold none.
+*/}}
+{{- define "evtivity-csms.settingLeaves" -}}
+{{- $prefix := .prefix -}}
+{{- range $key, $value := .value -}}
+{{- $path := printf "%s.%s" $prefix $key -}}
+{{- if kindIs "map" $value -}}
+{{- include "evtivity-csms.settingLeaves" (dict "prefix" $path "value" $value) -}}
+{{- else if not (or (kindIs "invalid" $value) (eq (toString $value) "") (and (kindIs "slice" $value) (eq (len $value) 0))) -}}
+{{- printf "%s\n" $path -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The appSettings paths a values file sets that the CSMS Settings own, one per line.
+The chart writes only deployment settings: secrets, object storage (s3), the mobile
+app (mobile), notifications.webhookAllowedPrivateHosts, the guest rate limits and
+system.updateCheckEnabled. Every other value is ignored and refused from v0.2.0.
+Names removed in earlier releases fail the render instead and are not listed.
+*/}}
+{{- define "evtivity-csms.movedSettings" -}}
+{{- $deployment := list "appSettings.notifications.webhookAllowedPrivateHosts" "appSettings.guest.startsPerIpPerHour" "appSettings.guest.declinesPerIpPerHour" "appSettings.system.updateCheckEnabled" "appSettings.sensitive.existingSecret" -}}
+{{- $movedSensitive := list "twilioAccountSid" "twilioFromNumber" "stripePublishableKey" "recaptchaSiteKey" "pncHubjectBaseUrl" "pncHubjectTokenUrl" "pncHubjectClientId" "marketingGtagPortal" "marketingGtagCsms" "sentryDsn" "ssoCert" -}}
+{{- $leaves := include "evtivity-csms.settingLeaves" (dict "prefix" "appSettings" "value" (.Values.appSettings | default dict)) | trim -}}
+{{- range $path := splitList "\n" $leaves -}}
+{{- $parts := splitList "." $path -}}
+{{- $group := "" -}}
+{{- if gt (len $parts) 1 }}{{ $group = index $parts 1 }}{{ end -}}
+{{- $removed := or (has $group (list "audit" "refreshTokens" "logs")) (hasSuffix "RetentionDays" $path) -}}
+{{- $isSecret := and (eq $group "sensitive") (not (has (last $parts) $movedSensitive)) -}}
+{{- if and (ne $path "") (not (has $group (list "s3" "mobile"))) (not (has $path $deployment)) (not $removed) (not $isSecret) -}}
+{{- printf "%s\n" $path -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Where in the CSMS a moved appSettings path is set, for the install notes.
+*/}}
+{{- define "evtivity-csms.settingPlace" -}}
+{{- $parts := splitList "." . -}}
+{{- $group := "" -}}
+{{- if gt (len $parts) 1 }}{{ $group = index $parts 1 }}{{ end -}}
+{{- $name := last $parts -}}
+{{- if eq $group "sensitive" -}}
+{{- if hasPrefix "marketingGtag" $name -}}Settings > Marketing
+{{- else if eq $name "recaptchaSiteKey" -}}Settings > Security > reCAPTCHA
+{{- else if eq $name "stripePublishableKey" -}}Settings > Payment > Stripe
+{{- else if hasPrefix "twilio" $name -}}Settings > Notification
+{{- else if hasPrefix "pncHubject" $name -}}Settings > Integrations & Features > Plug & Charge
+{{- else if eq $name "ssoCert" -}}Settings > Security > SSO
+{{- else -}}Settings > Integrations & Features
+{{- end -}}
+{{- else if eq $group "ocpp" -}}Settings > Integrations & Features > OCPP
+{{- else if has $group (list "company" "system" "invoice" "pdf") -}}Settings > Company Info
+{{- else if has $group (list "security" "sso") -}}Settings > Security
+{{- else if has $group (list "payments" "simulated" "adyen" "prepaid" "paymentTerminals" "stripe") -}}Settings > Payment
+{{- else if has $group (list "ai" "chatbotAi" "supportAi" "opsAi" "driverAi" "aiInsights" "aiWorkers") -}}Settings > AI
+{{- else if has $group (list "smtp" "notifications" "twilio") -}}Settings > Notification
+{{- else if eq $group "sustainability" -}}Settings > Sustainability
+{{- else if eq $group "smartCharging" -}}Settings > Smart Charging
+{{- else -}}Settings > Integrations & Features
+{{- end -}}
+{{- end -}}

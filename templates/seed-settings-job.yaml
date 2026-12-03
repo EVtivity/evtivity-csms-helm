@@ -34,91 +34,16 @@ spec:
           imagePullPolicy: {{ include "evtivity-csms.imagePullPolicy" . }}
           securityContext:
             {{- include "evtivity-csms.containerSecurityContext" . | nindent 12 }}
+          # Writes the deployment settings of the values (secrets, storage, the mobile
+          # app, the webhook allowed hosts, the guest limits, the update check) and
+          # logs every other key it was given as ignored: the CSMS Settings own them.
           command:
             - node
-            - --input-type=module
-            - -e
-            - |
-              import { readFileSync } from 'node:fs';
-              import { randomBytes, scryptSync, createCipheriv } from 'node:crypto';
-              import postgres from 'postgres';
-
-              function encryptString(plaintext, passphrase) {
-                const salt = randomBytes(32);
-                const iv = randomBytes(12);
-                const key = scryptSync(passphrase, salt, 32);
-                const cipher = createCipheriv('aes-256-gcm', key, iv);
-                const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
-                const authTag = cipher.getAuthTag();
-                return Buffer.concat([salt, iv, authTag, encrypted]).toString('base64');
-              }
-
-              const sql = postgres(process.env.DATABASE_URL);
-              const encKey = process.env.SETTINGS_ENCRYPTION_KEY;
-
-              let settings = {};
-              try {
-                const raw = readFileSync('/etc/app-settings/settings.json', 'utf8');
-                settings = JSON.parse(raw);
-              } catch (e) {
-                console.error('Failed to read non-sensitive settings:', e.message);
-              }
-
-              try {
-                const raw = readFileSync('/etc/sensitive-settings/sensitive-settings.json', 'utf8');
-                const sensitive = JSON.parse(raw);
-                Object.assign(settings, sensitive);
-              } catch (e) {
-                console.error('Failed to read sensitive settings:', e.message);
-              }
-
-              let count = 0;
-              for (const [key, value] of Object.entries(settings)) {
-                if (value === '' || value === null || value === undefined) continue;
-
-                let dbValue = value;
-                if (key.endsWith('Enc') && typeof value === 'string' && value !== '' && encKey) {
-                  dbValue = encryptString(value, encKey);
-                }
-
-                // Enable Station Units stays on while a station uses units, as
-                // the API refuses it: decided under the lock its writer takes.
-                if (key === 'stationUnits.enabled' && dbValue === false) {
-                  const inUse = await sql.begin(async (tx) => {
-                    await tx`SELECT pg_advisory_xact_lock(hashtext('evtivity:station-units-feature'))`;
-                    const [row] = await tx`SELECT count(*)::int AS n FROM charging_stations WHERE uses_units = true`;
-                    const n = Number(row?.n ?? 0);
-                    if (n === 0) {
-                      await tx`
-                        INSERT INTO settings (key, value)
-                        VALUES (${key}, ${JSON.stringify(dbValue)}::jsonb)
-                        ON CONFLICT (key) DO UPDATE SET
-                          value = ${JSON.stringify(dbValue)}::jsonb,
-                          updated_at = now()
-                      `;
-                    }
-                    return n;
-                  });
-                  if (inUse > 0) {
-                    console.log('Kept stationUnits.enabled on: ' + inUse + ' stations use units.');
-                    continue;
-                  }
-                  count++;
-                  continue;
-                }
-
-                await sql`
-                  INSERT INTO settings (key, value)
-                  VALUES (${key}, ${JSON.stringify(dbValue)}::jsonb)
-                  ON CONFLICT (key) DO UPDATE SET
-                    value = ${JSON.stringify(dbValue)}::jsonb,
-                    updated_at = now()
-                `;
-                count++;
-              }
-
-              console.log('Upserted ' + count + ' settings from Helm values.');
-              await sql.end();
+            - scripts/apply-config-settings.mjs
+            - --settings
+            - /etc/app-settings/settings.json
+            - --sensitive
+            - /etc/sensitive-settings/sensitive-settings.json
           env:
             # Read-only root filesystem: npm writes its cache and logs under /tmp.
             - name: HOME

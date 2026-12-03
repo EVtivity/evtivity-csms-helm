@@ -626,157 +626,44 @@ credentialRotation:
   affinity: {}
 
 # --- Application Settings ---
-# Settings seeded into the database on every install and upgrade.
-# All settings remain editable via the admin UI.
-# Helm values are the source of truth: they overwrite DB values on every deploy.
-# Empty string values are skipped (not inserted), preserving any existing DB value.
-# Large content (logos, HTML templates, legal docs) is UI-only.
+# Deployment settings, written into the database by the settings job on every
+# install and upgrade: secrets, object storage, the mobile app builds, the webhook
+# allowed private hosts, the guest rate limits and the update check. An empty value
+# is skipped, so the value stored in the database stays.
+#
+# Every other setting is set in the CSMS Settings, and the database is its only
+# home (each has a default from the migrations). The chart no longer writes them,
+# so a dashboard edit survives every upgrade. A value set here for one of them is
+# ignored with a warning in the install notes and the settings job log, and the
+# chart refuses it from v0.2.0. Values written by earlier releases stay in the
+# database. Where to set them:
+#   company.*, system.name, timezone, distanceUnit, driverLanguage, invoice.*,
+#     pdf.*                                        Settings > Company Info
+#   ocpp.* (data plans, timeouts, registration)    Settings > Integrations & Features > OCPP
+#   security.* (MFA, passwords, sessions, reCAPTCHA), sso.*   Settings > Security
+#   payments.*, simulated.*, adyen.*, prepaid.*, paymentTerminals.*   Settings > Payment
+#   chatbotAi.*, supportAi.*, opsAi.*, driverAi.*, ai.*, aiInsights.*, aiWorkers.*
+#                                                  Settings > AI
+#   smtp.*, notifications.emailEnabled, Twilio     Settings > Notification
+#   sustainability.*                               Settings > Sustainability
+#   smartCharging.*                                Settings > Smart Charging
+#   features.*, fleet.*, fleetCharging.*, pricing.*, stationMessage.*,
+#     maintenance.*, idling.*, session.*, sim.*, pnc.*, ftp.*, googleMaps.*,
+#     sentry.*, portal.*                           Settings > Integrations & Features
+# Data retention is set under Settings > Data Retention; the chart refuses its old
+# values (audit.retentionDays, refreshTokens.retentionDays, logs.*RetentionDays,
+# sim.sessionsRetentionDays, ai.conversationRetentionDays, aiInsights.retentionDays).
 appSettings:
   system:
-    name: "EVtivity CSMS"
-    # Also the timezone new drivers start with when none is set at creation.
-    timezone: "America/New_York"
-    # The distance unit ("miles" or "km") and language (en, de, es, zh,
-    # zh-TW) new drivers start with when none is set at creation. Rendered only
-    # when set, so an empty value keeps the value set in Settings > Company; a
-    # fresh install starts at miles and en.
-    distanceUnit: ""
-    driverLanguage: ""
     # The daily CSMS update check: the worker reads the latest release number
     # from evtivity.com once a day (only the server's IP address reaches it) and
     # admins see a notice on the dashboard. false turns it off. Rendered only
     # when true or false, so an empty value keeps the value set in Settings >
-    # Company; a fresh install starts on.
+    # System; a fresh install starts on.
     updateCheckEnabled: ""
-  # Station data plans. These keys are the Wi-Fi or wired plan (the default;
-  # meterValueInterval and sampledMeasurands are its AC charging readings),
-  # dc its DC charging readings, cellular the Cellular plan. Stations get their
-  # plan's values at every boot. An empty value is not written, so the value set
-  # in Settings > Integrations & Features > OCPP stays (the migration seeds the
-  # shipped values). Ranges: heartbeatInterval 30 to 86400, csmsPingInterval 30
-  # to 3600, meterValueInterval 5 to 3600, clockAlignedInterval 0 (idle readings
-  # off) or 60 to 86400 seconds.
-  ocpp:
-    heartbeatInterval: 900
-    # How long the CSMS waits without a frame from a station before it pings it.
-    csmsPingInterval: 120
-    meterValueInterval: 60
-    clockAlignedInterval: 900
-    sampledMeasurands: "Energy.Active.Import.Register,Power.Active.Import,Current.Import"
-    alignedMeasurands: "Energy.Active.Import.Register"
-    txEndedMeasurands: "Energy.Active.Import.Register"
-    # DC stations on the Wi-Fi or wired plan, readings while charging.
-    # Shipped: meterValueInterval 30,
-    # sampledMeasurands Energy.Active.Import.Register,Power.Active.Import,Current.Import,SoC.
-    dc:
-      meterValueInterval: ""
-      sampledMeasurands: ""
-    # The Cellular plan. Shipped: heartbeatInterval 3600, csmsPingInterval 240,
-    # meterValueInterval 300, sampledMeasurands
-    # Energy.Active.Import.Register,Power.Active.Import, clockAlignedInterval 0,
-    # alignedMeasurands and txEndedMeasurands Energy.Active.Import.Register;
-    # dc: meterValueInterval 60,
-    # sampledMeasurands Energy.Active.Import.Register,Power.Active.Import,SoC.
-    cellular:
-      heartbeatInterval: ""
-      csmsPingInterval: ""
-      meterValueInterval: ""
-      sampledMeasurands: ""
-      clockAlignedInterval: ""
-      alignedMeasurands: ""
-      txEndedMeasurands: ""
-      dc:
-        meterValueInterval: ""
-        sampledMeasurands: ""
-    connectionTimeout: 120
-    resetRetries: 3
-    offlineCommandTtlHours: 24
-    registrationPolicy: "approval-required"
-    commandRetryMaxAttempts: 3
-    commandRetryBaseDelayMs: 1000
-    commandRetryMaxDelayMs: 30000
-  company:
-    name: "EVtivity"
-    # The platform's one currency (ISO 4217, two-decimal). Leave empty to keep
-    # the value set in Settings > Company; a fresh install starts at USD.
-    currency: ""
-    # Whether the driver portal shows prices including ("gross") or excluding
-    # ("net") tax for guests and drivers who have not chosen. Leave empty to keep
-    # the value set in Settings > Company; a fresh install starts at net.
-    priceDisplay: ""
-    # Whether tariff prices are entered excluding tax ("net", tax is added) or
-    # including tax ("gross", tax is taken out). Leave empty to keep the value set
-    # in Settings > Company; a fresh install starts at net.
-    taxBasis: ""
-    # First day of a report week ("monday" or "sunday") for the Previous Week
-    # and Week to Date report periods. Leave empty to keep the value set in
-    # Settings > Company; a fresh install starts on monday.
-    weekStart: ""
-    contactEmail: "contact@evtivity.local"
-    supportEmail: "support@evtivity.local"
-    supportPhone: "+1 (555) 123-4567"
-    street: "100 Market Street"
-    city: "San Francisco"
-    state: "CA"
-    zip: "94105"
-    country: "US"
-    # Invoice seller details printed in the "From" block of every invoice and
-    # credit note PDF, under the company name and address above: the VAT ID
-    # (country prefix first, for example DE123456789; stored without spaces in
-    # upper case: two letters, then 2 to 14 letters, digits, + or *), the tax
-    # number from the tax office (Steuernummer, EIN), the label printed before
-    # each (vatIdLabel, taxNumberLabel: printed as typed in every invoice
-    # language, empty prints the template label, for example "Tax ID"), the
-    # company registration number, and the contact email and phone for
-    # invoices. One line each, at most 16, 40, 32, 40, 100, 254 and 40
-    # characters. Leave empty to keep the value
-    # set in Settings > Company (empty on a fresh install, and an empty field
-    # is left off the invoice). The earlier taxId and taxIdLabel keys were
-    # removed: setting either fails the render.
-    vatId: ""
-    vatIdLabel: ""
-    taxNumber: ""
-    taxNumberLabel: ""
-    registrationNumber: ""
-    invoiceEmail: ""
-    invoicePhone: ""
-    # Bank details printed in the "Payment information" block of invoice PDFs
-    # (shown only when an IBAN is set): open invoices ask for a transfer with
-    # the invoice number as the reference, paid invoices show Paid, and credit
-    # notes state that nothing is due. The IBAN is stored without spaces and
-    # must pass the ISO 13616 checksum; the BIC has 8 or 11 characters; the
-    # account holder (empty prints the company name) and bank name are one line
-    # of at most 70 and 100 characters. Leave empty to keep the value set in
-    # Settings > Company (empty on a fresh install).
-    bankAccountHolder: ""
-    iban: ""
-    bic: ""
-    bankName: ""
-    metaDescription: "EV charging station management"
-    metaKeywords: "EV, charging, OCPP"
-    ogImage: ""
-    portalUrl: ""
-    themeColor: "#2563eb"
-    # Front plate colors of the AC and DC chargers in the 3D site layout, as #
-    # and 6 hex digits (for example "#1f2937"). Empty uses the brand color.
-    # Rendered only when set, so an empty value keeps the color set in
-    # Settings > Company.
-    chargerColorAc: ""
-    chargerColorDc: ""
-  pricing:
-    splitBillingEnabled: true
-  stationMessage:
-    enabled: false
-    pricingFormat: "compact"
-    chargingRefreshSeconds: 30
-    brandLine: ""
-    # Display language of every station (en, de, es, zh, zh-TW). Leave empty
-    # to keep the value set in Settings > Messages; a fresh install starts at en.
-    language: ""
-  maintenance:
-    defaultMessageTemplate: "This site is temporarily unavailable for maintenance. {{reason}}"
-  idling:
-    gracePeriodMinutes: 30
+  notifications:
+    # Private hostnames or IPs notification webhooks may reach (max 20)
+    webhookAllowedPrivateHosts: []
   guest:
     # Card testing limits on guest starts per client IP and hour (0 to 10000,
     # 0 means no limit). They apply only when the API knows the real client IP:
@@ -785,230 +672,6 @@ appSettings:
     # and 5 declined cards on a fresh install).
     startsPerIpPerHour: ""
     declinesPerIpPerHour: ""
-  prepaid:
-    # Prepaid card balance, in cents of the company currency, below which a
-    # debit sends the driver the low credit notice. 0 turns the notice off.
-    lowCreditThresholdCents: 500
-  invoice:
-    # Days from issue to the due date of a new invoice (0 to 365). Leave empty to
-    # keep the value set in Settings > Payment (30 on a fresh install).
-    paymentTermsDays: ""
-    # Print the EPC QR code (SEPA credit transfer) on open EUR invoices when an
-    # IBAN is set: true or false. Leave empty to keep the value set in
-    # Settings > Company (on for a fresh install).
-    epcQrEnabled: ""
-    # Payment QR code printed on open invoices that get no EPC QR code (currency
-    # not EUR, no IBAN, or the EPC QR code off): plain text or an https:// URL,
-    # with the variables {invoiceNumber}, {amount} (decimal with a dot) and
-    # {currency}. One line of at most 300 characters; a value that starts with
-    # any other URL scheme (http:, javascript:, ftp: and so on) fails the
-    # render. Leave empty to keep the value set in Settings > Payment (empty,
-    # no QR code, on a fresh install).
-    paymentQrFallback: ""
-    # Attach the invoice PDF to the invoice and credit note emails sent to
-    # drivers: true or false. Leave empty to keep the value set in Settings >
-    # Payment (off on a fresh install).
-    attachPdfToDriverEmail: ""
-  # Route-aware charging: the departure planner, its charging profiles and
-  # the Departure Aware load management strategy. Departure entry and the
-  # readiness views work while it is off. true or false sets it on every
-  # install and upgrade. Empty (the default) renders no value, so the switch
-  # in the dashboard stays (off on a fresh install).
-  fleetCharging:
-    enabled: ""
-  fleet:
-    # Day of the month (1 to 28, system timezone) from which the monthly run
-    # invoices the previous month for every fleet with automatic monthly invoice.
-    # Leave empty to keep the value set in Settings > Payment (1 on a fresh install).
-    invoiceRunDay: ""
-    # Fleet credit, in cents of the company currency, that an account session of
-    # a fleet with a credit limit reserves at its start and adds each time its
-    # cost nears the reservation (1 to 100000000). Leave empty to keep the value
-    # set in Settings > Integrations > Fleet (5000 on a fresh install).
-    creditReservationCents: ""
-  pdf:
-    # Logo on every PDF the platform generates (invoices, credit notes, fleet
-    # invoices, reports): a PNG or SVG data URI (data:image/png;base64,... or
-    # data:image/svg+xml;base64,...) of at most 512 KB. Prefer uploading it in
-    # Settings > Company: an SVG uploaded there is cleaned of scripts and
-    # external references, and a large value here counts toward the 1 MiB
-    # ConfigMap limit. Leave empty to keep the value set in the dashboard (the
-    # default EVtivity logo on a fresh install).
-    logo: ""
-    # Plain text shown centered at the bottom of every PDF page, exactly as
-    # entered and not translated (at most 5 lines and 500 characters). Leave
-    # empty to keep the value set in Settings > Company (www.evtivity.com on a
-    # fresh install). A value set here replaces the dashboard value on every
-    # upgrade.
-    footer: ""
-  session:
-    staleTimeoutHours: 24
-    # Connection timeout (seconds) assumed for a station that has not reported
-    # TxCtrlr.EVConnectionTimeOut (2.1) or ConnectionTimeOut (1.6). A portal or
-    # guest start with no EV plugged in is closed this long (plus 60 s) after
-    # the station accepted it: the session fails and the card hold is released.
-    evConnectionTimeoutSeconds: 180
-  notifications:
-    emailEnabled: true
-    # Private hostnames or IPs notification webhooks may reach (max 20)
-    webhookAllowedPrivateHosts: []
-  sustainability:
-    gridEmissionFactor: "0.386"
-    evEfficiency: "3.3"
-    gasolineEmissionFactor: "8.887"
-    avgMpg: "25.4"
-  googleMaps:
-    defaultLat: "39.8283"
-    defaultLng: "-98.5795"
-    defaultZoom: "4"
-  smartCharging:
-    iso15118Enabled: true
-    defaultMaxPowerW: 22000
-  sentry:
-    enabled: false
-    environment: "production"
-  # Operator AI assistant. provider: anthropic, openai, gemini or deepseek.
-  # effort: reasoning effort, low, medium or high; leave empty to keep the
-  # value set in the dashboard (the provider default on a fresh install).
-  # temperature, topP and topK were removed: the chart refuses them.
-  chatbotAi:
-    enabled: false
-    provider: "anthropic"
-    model: ""
-    effort: ""
-    systemPrompt: ""
-  features:
-    roamingEnabled: false
-    pncEnabled: false
-    reservationEnabled: true
-    reservationBufferMinutes: 0
-    reservationCancellationWindowMinutes: 0
-    reservationCancellationFeeCents: 0
-    fleetEnabled: true
-    supportEnabled: true
-    guestEnabled: true
-    # Autocharge (charge by plugging in): a vehicle's VIN or EVCCID starts a
-    # session for its driver. A dashboard choice (Settings > Integrations >
-    # Autocharge, and per site): "" keeps the dashboard value, true or false
-    # sets it on every install and upgrade. Off on a fresh install.
-    autochargeEnabled: ""
-    # Bus depot interface (VDV 463): depot management systems connect to
-    # wss://<api host>/vdv463 and send charging requests for their buses.
-    # true or false sets it on every install and upgrade. Empty renders no
-    # value, so the switch in the dashboard stays (off on a fresh install).
-    vdv463Enabled: ""
-    # Station units (one OCPP station split into named physical charger boxes),
-    # also set in Settings > Integrations & Features > Station. true or false
-    # sets it on every install and upgrade. Empty renders no value, so the
-    # switch in the dashboard stays (off on a fresh install).
-    stationUnitsEnabled: ""
-  security:
-    autoDisableOnCritical: true
-    recaptchaEnabled: false
-    recaptchaThreshold: 0.5
-    mfaEmailEnabled: true
-    mfaTotpEnabled: true
-    mfaSmsEnabled: false
-    # Who must use MFA at operator sign-in (Settings > Security > MFA): "off",
-    # "all", or "roles" (the roles in mfaRequiredRoles). Quote the value: YAML
-    # reads an unquoted off as false, which fails the render. Required MFA needs
-    # mfaEmailEnabled or mfaTotpEnabled. Leave empty to keep the dashboard value
-    # (off on a fresh install).
-    mfaRequired: ""
-    # Role names that must use MFA when mfaRequired is roles, each named once,
-    # for example [Admin]: at most 50, each at most 100 characters. Required
-    # with roles. Leave empty to keep the dashboard value.
-    mfaRequiredRoles: []
-    # Passkeys and security keys (WebAuthn) as a second factor (Settings >
-    # Security > MFA): true or false sets it on every install and upgrade, ""
-    # keeps the dashboard value (on on a fresh install). Passkeys need HTTPS.
-    mfaWebauthnEnabled: ""
-    # Passwordless operator sign-in with a passkey: true or false, or "" to keep
-    # the dashboard value (off on a fresh install). Needs mfaWebauthnEnabled.
-    mfaPasskeyLoginEnabled: ""
-    # Every driver must use MFA at portal sign-in (Settings > Security > MFA):
-    # true or false, or "" to keep the dashboard value (off on a fresh install).
-    # true needs mfaEmailEnabled or mfaTotpEnabled.
-    mfaRequireDrivers: ""
-    # Password rules for operators and drivers (Settings > Security > Passwords
-    # and Sessions). They apply the next time someone sets a password; current
-    # passwords keep working. Leave empty to keep the dashboard value. A fresh
-    # install starts at 12 characters with an uppercase letter, a lowercase
-    # letter and a number, no special character.
-    password:
-      # Whole number from 8 to 64. New passwords are at most 128 characters.
-      minLength: ""
-      # true, false, or "" to keep the dashboard value.
-      requireUppercase: ""
-      requireLowercase: ""
-      requireNumber: ""
-      requireSymbol: ""
-    # Sign-in lifetimes. The access minutes set how often the apps check the
-    # sign-in again in the background, the refresh days how long an unused
-    # session stays signed in. They apply at sign-in and at each background
-    # renewal. Leave empty to keep the dashboard value (60 minutes and 30 days
-    # on a fresh install).
-    session:
-      # Whole number from 5 to 1440.
-      operatorAccessMinutes: ""
-      # Whole number from 1 to 90.
-      operatorRefreshDays: ""
-      # Whole number from 5 to 1440.
-      driverAccessMinutes: ""
-      # Whole number from 1 to 365.
-      driverRefreshDays: ""
-  # SIM providers and station signal (Settings > Integrations > SIM Providers).
-  # Off on a fresh install: nothing calls a provider or reads a station until a
-  # switch is on. Leave a value empty to keep the dashboard value. The Hologram
-  # API key and the 1NCE client secret are secrets: enter them in the
-  # dashboard, they are not chart values.
-  sim:
-    # Hologram SIM provider: true, false, or "" to keep the dashboard value.
-    hologramEnabled: ""
-    # Hologram organization id, 1 to 15 digits. Quote it in a values file.
-    hologramOrgId: ""
-    # 1NCE SIM provider: true, false, or "" to keep the dashboard value.
-    oneNceEnabled: ""
-    # 1NCE Management API client id (1NCE Portal, Account, Management API
-    # Access): 1 to 128 printable characters without a space or colon.
-    oneNceClientId: ""
-    # Default period of a Refresh in days, whole number from 1 to 31 (7 on a
-    # fresh install).
-    sessionsFetchDays: ""
-    # Read the signal from stations on Refresh (one GetVariables or
-    # GetConfiguration per Refresh): true, false, or "" to keep the dashboard
-    # value.
-    stationSignalEnabled: ""
-    # Low signal alert threshold in dBm, whole number from -140 to -40. Empty
-    # keeps the dashboard value (off on a fresh install); turn it off in the
-    # dashboard.
-    signalAlertBelowDbm: ""
-    # OCPP 1.6 configuration keys read for the signal, for example
-    # [SignalStrength]: at most 20 unique names of at most 50 characters.
-    # [] keeps the dashboard value (none on a fresh install).
-    ocpp16SignalKeys: []
-    # Signal grade thresholds in dBm, whole numbers from -140 to -40, good above
-    # fair (-65 and -85 on a fresh install).
-    signalGoodDbm: ""
-    signalFairDbm: ""
-  # Payment terminals, the ID TECH provider (Settings > Integrations > Payment
-  # Terminals). Off on a fresh install. Leave a value empty to keep the
-  # dashboard value. The ID TECH API key, API secret and webhook secret are
-  # secrets: enter them in the dashboard, they are not chart values.
-  paymentTerminals:
-    # ID TECH provider: true, false, or "" to keep the dashboard value.
-    idtechEnabled: ""
-    # ID TECH environment: sandbox or production (sandbox on a fresh install).
-    idtechEnvironment: ""
-    # ID TECH merchant id: 1 to 64 letters, numbers, _ or -.
-    idtechMerchantId: ""
-  portal:
-    registrationEnabled: true
-    # Whether drivers add, rename, deactivate, reactivate and remove their own
-    # RFID cards in the portal and the mobile app. false: the operator manages
-    # the cards and drivers only see them. true, false, or "" to keep the
-    # dashboard value (on for a fresh install).
-    rfidSelfServiceEnabled: ""
   mobile:
     attestation:
       enabled: false
@@ -1029,208 +692,6 @@ appSettings:
         - evtivity
       androidPackageNames:
         - com.evtivity.driver
-  # Data retention (how many days logs, meter values, audit history, sign-in
-  # tokens, AI data and SIM data are kept) is set in the CSMS under
-  # Settings > Data Retention, not in this chart. The chart refuses a changed old
-  # values (audit.retentionDays, refreshTokens.retentionDays,
-  # logs.*RetentionDays, sim.sessionsRetentionDays,
-  # ai.conversationRetentionDays, aiInsights.retentionDays).
-  # Support case AI. provider and effort take the same values as chatbotAi.
-  # tone: professional, friendly or formal.
-  # temperature, topP and topK were removed: the chart refuses them.
-  supportAi:
-    enabled: false
-    provider: ""
-    model: ""
-    effort: ""
-    systemPrompt: ""
-    tone: "professional"
-  # Settings shared by every AI feature. Leave a value empty to keep the one
-  # set in the dashboard; the migration sets the fresh-install default named
-  # in each comment. Provider API keys go in sensitive.ai*ApiKey.
-  ai:
-    # Provider API base URL, for a proxy or gateway. Must start with https://.
-    # Empty on a fresh install (the provider's public API).
-    anthropic:
-      baseUrl: ""
-    openai:
-      baseUrl: ""
-    gemini:
-      baseUrl: ""
-    deepseek:
-      baseUrl: ""
-    rateLimit:
-      # AI messages per user per minute, 1 to 1000 (fresh install: 10).
-      userPerMinute: ""
-      # Support AI drafts per site per minute (the support case's site),
-      # 1 to 100000 (fresh install: 60).
-      sitePerMinute: ""
-      # Driver support AI requests per driver per minute, 1 to 1000
-      # (fresh install: 2).
-      driverPerMinute: ""
-    budget:
-      # Tokens per user per day, 0 to 10000000000, 0 for no limit
-      # (fresh install: 2000000).
-      userDailyTokens: ""
-      # Tokens the whole company may use per calendar month, 0 to
-      # 1000000000000, 0 for no limit (fresh install: 0).
-      companyMonthlyTokens: ""
-      # Tokens per site per calendar month, the default for every site,
-      # 0 to 1000000000000, 0 for no limit (fresh install: 0).
-      siteMonthlyTokens: ""
-      # Tokens per site per day for insights and AI workers, 0 to
-      # 10000000000, 0 for no limit (fresh install: 300000).
-      siteDailyTokens: ""
-      # Percent of a budget at which operators are warned, 1 to 100
-      # (fresh install: 80).
-      warnPercent: ""
-      # Driver support tokens per driver per day, 0 to 10000000000, 0 for
-      # no limit (fresh install: 40000).
-      driverDailyTokens: ""
-    # MCP server for external AI agents (API keys with AI scopes).
-    mcp:
-      # true or false (fresh install: false).
-      enabled: ""
-      # MCP calls per API key per minute, 1 to 10000 (fresh install: 60).
-      rateLimitPerMinute: ""
-      # MCP calls per API key per day, 1 to 10000000 (fresh install: 5000).
-      dailyCallsPerKey: ""
-      # MCP write tools (station commands) run directly under the API key's
-      # own permissions and sites: true or false (fresh install: false, read
-      # only).
-      allowWrites: ""
-      # Browser origins allowed to call the MCP endpoint, at most 50, each
-      # scheme://host[:port] with http or https and no path, for example
-      # [https://agent.example.com]. Empty keeps the dashboard value
-      # (fresh install: none; requests without an Origin header are allowed).
-      allowedOrigins: ""
-    # Tool calls the model may make in one reply, 1 to 100 (fresh install: 20).
-    maxToolCallsPerTurn: ""
-    attachments:
-      # Largest attachment in bytes, 1 to 33554432 (fresh install: 10485760).
-      maxBytes: ""
-      # Attachments per message, 1 to 20 (fresh install: 5).
-      maxPerMessage: ""
-  # Operations AI: the model behind automatic insights and AI workers. Leave a
-  # value empty to keep the one set in the dashboard (fresh install default in
-  # each comment).
-  opsAi:
-    # true or false (fresh install: false).
-    enabled: ""
-    # anthropic, openai, gemini or deepseek (fresh install: anthropic).
-    provider: ""
-    # Model name (fresh install: empty, the provider's router model).
-    model: ""
-    # Reasoning effort: low, medium or high (fresh install: low).
-    effort: ""
-    # Fresh install: empty, the built-in prompt.
-    systemPrompt: ""
-  # Driver support AI: an automatic first answer to a driver's support
-  # request, only when the driver allows it. Leave a value empty to keep the
-  # one set in the dashboard (fresh install default in each comment).
-  driverAi:
-    # true or false (fresh install: false).
-    enabled: ""
-    # anthropic, openai, gemini or deepseek (fresh install: anthropic).
-    provider: ""
-    # Model name (fresh install: empty, the provider's router model).
-    model: ""
-    # Reasoning effort: low, medium or high (fresh install: low).
-    effort: ""
-    # Fresh install: empty, the built-in prompt.
-    systemPrompt: ""
-    # AI-analyzed requests per driver per day, 1 to 100 (fresh install: 3).
-    maxCasesPerDriverPerDay: ""
-    # Hours an answer waits for the driver's feedback before the request
-    # goes to the support team, 1 to 168 (fresh install: 24).
-    feedbackTimeoutHours: ""
-  # Automatic AI insights on stations, sessions, authorizations and
-  # reservations.
-  aiInsights:
-    # true or false for each subject (fresh install: true).
-    station:
-      enabled: ""
-    session:
-      enabled: ""
-    authorization:
-      enabled: ""
-    reservation:
-      enabled: ""
-    # Seconds a station insight waits before it re-reads the station state,
-    # 0 to 3600 (fresh install: 120).
-    debounceSeconds: ""
-    # Minutes before the same subject gets a new insight, 1 to 10080
-    # (fresh install: 60).
-    cooldownMinutes: ""
-    # Stations of one site going offline or faulted inside the debounce
-    # window that make one site incident insight, 2 to 1000
-    # (fresh install: 3).
-    siteIncidentThreshold: ""
-    # Insights per site per day, 1 to 10000 (fresh install: 50).
-    maxPerSitePerDay: ""
-    # Language of the insight summary: en, de, es, zh or zh-TW
-    # (fresh install: en).
-    primaryLanguage: ""
-    # Days after which a one-off event insight still open (a failed session,
-    # a reservation problem, a tariff anomaly, some authorization refusals)
-    # is closed expired, 1 to 365 (fresh install: 7).
-    expireAfterDays: ""
-  # AI workers: scheduled jobs that report on the network and propose
-  # actions an operator approves.
-  aiWorkers:
-    networkSummary:
-      # true or false (fresh install: false).
-      enabled: ""
-    stuckSessions:
-      # true or false (fresh install: false).
-      enabled: ""
-      # Minutes without a meter value or transaction event before an active
-      # session counts as stuck, 15 to 1440, below the stale session timeout
-      # (fresh install: 90).
-      idleMinutes: ""
-      # true or false: add a one-line model rationale to each proposal
-      # (fresh install: false).
-      useModel: ""
-      # Hours a station stays offline before its stuck session gets the
-      # CSMS end proposal; before that the insight advises restoring the
-      # connection. 1 to 720 (fresh install: 24).
-      offlineEndAfterHours: ""
-    tariffAnomalies:
-      # true or false (fresh install: false).
-      enabled: ""
-    # Hours a worker proposal waits for a decision, 1 to 168
-    # (fresh install: 24).
-    proposalTtlHours: ""
-  sso:
-    enabled: false
-    provider: ""
-    entryPoint: ""
-    issuer: "evtivity-csms"
-    autoProvision: false
-    defaultRoleId: ""
-    attributeMapping: '{"email":"email","firstName":"firstName","lastName":"lastName"}'
-  pnc:
-    # manual, hubject, or local (the CSMS issues ISO 15118 contract
-    # certificates from its own contract CA, created in Settings > Plug & Charge)
-    provider: "manual"
-    # eMAID prefix of the contracts the local contract CA issues: ISO 3166-1
-    # alpha-2 country code and a 3 character provider ID (empty: set in Settings)
-    localEmaidCountry: ""
-    localEmaidProviderId: ""
-    expirationWarningDays: 30
-    expirationCriticalDays: 7
-    # Private hostnames or IPs the CSMS may call as OCSP responders (max 20)
-    ocspAllowedPrivateHosts: []
-  smtp:
-    host: ""
-    port: ""
-    username: ""
-    from: ""
-  ftp:
-    host: ""
-    port: ""
-    username: ""
-    path: ""
   s3:
     bucket: ""
     region: ""
@@ -1251,65 +712,23 @@ appSettings:
     # may name, without scheme or port. Unroutable and cloud metadata addresses are
     # refused even when listed. [] keeps the dashboard value.
     allowedPrivateHosts: []
-  payments:
-    # Provider for new payments: none (payments off), stripe, or simulated
-    # (needs payments.allowSimulatedProvider). Leave empty to keep the value set in
-    # Settings > Payment; a fresh install starts at none, or stripe when a Stripe
-    # secret key is already stored. Adyen is selected only in Settings > Payment,
-    # after the upgrade: the chart refuses adyen here.
-    provider: ""
-    # Default pre-authorization amount in cents (1 to 1000000). Leave empty to
-    # keep the value set in Settings > Payment (5000 on a fresh install).
-    preAuthAmountCents: ""
-    # Default platform fee percentage (0 to 100). Leave empty to keep the value
-    # set in Settings > Payment (0 on a fresh install).
-    platformFeePercent: ""
-  # Test (simulated) payment provider, used only when payments.allowSimulatedProvider
-  # is true. Leave a value empty to keep the one set in Settings > Payment.
-  simulated:
-    # sync (Stripe-like, results in the API response) or async (Adyen-like,
-    # results confirmed later through the payment webhook pipeline)
-    resultMode: ""
-    # Delay of async results in seconds (0 to 3600)
-    asyncDelaySeconds: ""
-    # Failure rate of test cards without a scenario (0 to 1)
-    randomFailureRate: ""
-  # Adyen payment provider. Leave a value empty to keep the one set in
-  # Settings > Payment. Secrets go in sensitive.adyen*.
-  adyen:
-    merchantAccount: ""
-    # Adyen public client key (not a secret). Its allowed origins must list the
-    # portal and CSMS URLs.
-    clientKey: ""
-    # test or live
-    environment: ""
-    # Required when live: Customer Area > Developers > API URLs > Prefix,
-    # for example 1797a841fbb37ca7-AdyenDemo.
-    liveUrlPrefix: ""
-    # Live endpoint region of the client SDKs: eu, us, au, nea or in.
-    liveRegion: ""
-    # Basic auth username configured on the Adyen webhook.
-    webhookUsername: ""
-    # true only after Adyen enables pre-authorization adjustment for the
-    # merchant category; otherwise a shortfall is a second charge.
-    authorisationAdjustment: ""
 
-  # Sensitive settings. Pass via --set flags. Never commit values here.
+  # Secrets, stored encrypted. Pass via --set flags. Never commit values here.
   # To use an external Secret (Vault, Sealed Secrets, ExternalSecrets), set:
   #   sensitive.existingSecret: "my-secret-name"
   # The Secret must have key: sensitive-settings.json containing a JSON object
-  # mapping DB keys to plaintext values (e.g., {"smtp.password": "secret"}).
+  # mapping DB keys to plaintext values (e.g., {"smtp.passwordEnc": "secret"}).
+  # The settings job writes only its keys ending in Enc. The publishable and
+  # identifier values (Stripe publishable key, reCAPTCHA site key, Twilio account
+  # SID and number, Hubject URLs and client id, Google tags) are set in the CSMS.
   sensitive:
     existingSecret: ""
     smtpPassword: ""
     ftpPassword: ""
-    twilioAccountSid: ""
     twilioAuthToken: ""
-    twilioFromNumber: ""
     s3AccessKeyId: ""
     s3SecretAccessKey: ""
     stripeSecretKey: ""
-    stripePublishableKey: ""
     # Signing secrets (whsec_...) of the two Stripe webhook endpoints that
     # Settings > Payment > Stripe > Create webhook makes: the platform endpoint
     # (payment events) and the Connect endpoint (account.updated of site host
@@ -1321,23 +740,15 @@ appSettings:
     adyenHmacKey: ""
     adyenHmacKeyPrevious: ""
     adyenWebhookPassword: ""
-    recaptchaSiteKey: ""
     recaptchaSecretKey: ""
     googleMapsApiKey: ""
-    pncHubjectBaseUrl: ""
-    pncHubjectTokenUrl: ""
-    pncHubjectClientId: ""
     pncHubjectClientSecret: ""
-    marketingGtagPortal: ""
-    marketingGtagCsms: ""
-    ssoCert: ""
     # AI provider API keys, shared by every AI feature (ai.<provider>.apiKeyEnc).
     # supportAiApiKey and chatbotAiApiKey were removed: the chart refuses them.
     aiAnthropicApiKey: ""
     aiOpenaiApiKey: ""
     aiGeminiApiKey: ""
     aiDeepseekApiKey: ""
-    sentryDsn: ""
 
 # --- Monitoring (Prometheus + Grafana) ---
 monitoring:

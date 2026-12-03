@@ -248,31 +248,31 @@ An existing `<release>-redis-tls` Secret is kept on a re-run, so the running Red
 
 **External Redis with a private CA.** Run the install script with `REDIS_TLS=true REDIS_TLS_CA_SECRET=<secret with ca.crt>`, or set the values above yourself.
 
-### Payment Settings
+### Settings in Deployment Values
 
-Payment settings are app settings in the database, and credentials are stored encrypted. Pass credentials with `--set` or an existing Secret (`appSettings.sensitive.existingSecret`). An empty value keeps the one set in Settings > Payment.
+The settings job (`templates/seed-settings-job.yaml`, every install and upgrade) runs `scripts/apply-config-settings.mjs` from the migrate image. It writes only deployment settings into the database:
+
+| Group | Values | Database keys |
+|---|---|---|
+| Secrets | `appSettings.sensitive.*` (or `appSettings.sensitive.existingSecret`) | every key ending in `Enc`, stored encrypted |
+| Object storage | `appSettings.s3.*` | `s3.*` (see [Object Storage Settings](#object-storage-settings)) |
+| Mobile app | `appSettings.mobile.*` | `mobile.*` |
+| Network limits | `appSettings.notifications.webhookAllowedPrivateHosts`, `appSettings.guest.startsPerIpPerHour`, `declinesPerIpPerHour` | the same keys |
+| Update check | `appSettings.system.updateCheckEnabled` | `system.updateCheckEnabled` |
+
+An empty value is skipped, so the stored value stays. A rerun with the same values changes no row. The job records each run (when, the keys it wrote, the keys it ignored, names only) in the CSMS System Information dialog under Deployment Values.
+
+Every other setting is set in the CSMS Settings, and the database is its only home: the company details, the security policy (required MFA, passwords, sessions), OCPP timing and data plans, payments, AI, notifications, sustainability, smart charging and every feature switch. Each has a default from the migrations, and a dashboard edit survives every upgrade. The comment above `appSettings` in `values.yaml` names each group and where to set it.
+
+A value for a dashboard setting in a values file (an older values file, or `helm upgrade --reuse-values` from an earlier release) is ignored. The install notes list each one with where to set it in the CSMS, and the settings job log names it (`Ignored N settings set in deployment values: ...`, never a value). From v0.2.0 the chart refuses them. Nothing is lost on the upgrade: the values earlier releases wrote stay in the database, and the job no longer resets them. The publishable and identifier values of `appSettings.sensitive` (the Stripe publishable key, the reCAPTCHA site key, the Twilio account SID and number, the Hubject URLs and client id, the Google tags) are dashboard settings too.
+
+Names removed in earlier releases still fail the render: the data retention values, `appSettings.stripe.currency` and `appSettings.pricing.currency`, `appSettings.stripe.preAuthAmountCents` and `platformFeePercent`, the AI sampling values (`temperature`, `topP`, `topK`), `appSettings.sensitive.chatbotAiApiKey` and `supportAiApiKey`, and the SIM and payment terminal secrets as plain values.
+
+### Payment Secrets
 
 | Parameter | Setting |
 |-----------|---------|
-| `appSettings.payments.provider` | Provider of new payments: `none`, `stripe`, or `simulated`. Adyen is selected in Settings > Payment after the upgrade; the chart refuses `adyen` |
-| `appSettings.payments.preAuthAmountCents` | Default pre-authorization amount in cents, 1 to 1000000 (5000 on a fresh install) |
-| `appSettings.payments.platformFeePercent` | Default platform fee percentage, 0 to 100 (0 on a fresh install) |
-| `appSettings.invoice.paymentTermsDays` | Days from issue to the due date of a new invoice, 0 to 365 (30 on a fresh install) |
-| `appSettings.fleet.invoiceRunDay` | Day of the month, 1 to 28, from which the monthly run invoices fleets with automatic monthly invoice for the previous month (1 on a fresh install) |
-| `appSettings.fleet.creditReservationCents` | Fleet credit in cents an account session reserves at its start and adds each time its cost nears the reservation, for fleets with a credit limit, 1 to 100000000 (5000 on a fresh install) |
-| `appSettings.pdf.logo` | Logo on every generated PDF (invoices, credit notes, fleet invoices, reports): a PNG or SVG data URI of at most 512 KB. Empty keeps the dashboard value (the default EVtivity logo on a fresh install) |
-| `appSettings.pdf.footer` | Plain text shown centered at the bottom of every PDF page exactly as entered and not translated, at most 5 lines and 500 characters. Empty keeps the dashboard value (`www.evtivity.com` on a fresh install). A value set here replaces the dashboard value on every upgrade |
-| `appSettings.company.weekStart` | First day of a report week, `monday` or `sunday`, for the Previous Week and Week to Date report periods. Any other value fails the render. Empty keeps the dashboard value (Monday on a fresh install) |
-| `appSettings.company.vatId`, `taxNumber`, `registrationNumber`, `invoiceEmail`, `invoicePhone` | Invoice seller details printed in the "From" block of every invoice and credit note PDF under the company name and address: the VAT ID (country prefix first, stored without spaces in upper case, two letters then 2 to 14 letters, digits, `+` or `*`), the tax number from the tax office (Steuernummer), the company registration number, and the invoice contact email and phone. One line each, at most 16, 32, 100, 254 and 40 characters. Empty keeps the dashboard value (empty on a fresh install, and an empty field is left off the invoice). The earlier `taxId` and `taxIdLabel` keys were removed: setting either fails the render |
-| `appSettings.company.bankAccountHolder`, `iban`, `bic`, `bankName` | Bank details printed in the "Payment information" block of invoice PDFs, shown only when an IBAN is set: open invoices ask for a transfer with the invoice number as the reference, paid invoices show Paid, credit notes state that nothing is due. The IBAN is stored without spaces in upper case and must pass the ISO 13616 checksum, the BIC has 8 or 11 characters, the account holder (empty prints the company name) and bank name are one line of at most 70 and 100 characters. Empty keeps the dashboard value (empty on a fresh install) |
-| `appSettings.invoice.epcQrEnabled` | Print the EPC QR code (SEPA credit transfer) on open EUR invoices when an IBAN is set: `true` or `false`. Empty keeps the dashboard value (on for a fresh install) |
-| `appSettings.invoice.paymentQrFallback` | Payment QR code printed on open invoices that get no EPC QR code (currency not EUR, no IBAN, or the EPC QR code off): plain text or an `https://` URL with the variables `{invoiceNumber}`, `{amount}` and `{currency}`. One line of at most 300 characters. A value that starts with another URL scheme (`http:`, `javascript:`, `ftp:`) fails the render. Empty keeps the dashboard value (empty, no QR code, on a fresh install) |
-| `appSettings.invoice.attachPdfToDriverEmail` | Attach the invoice PDF to the invoice and credit note emails sent to drivers: `true` or `false`. Empty keeps the dashboard value (off on a fresh install) |
-| `appSettings.simulated.resultMode` | Test provider result mode: `sync` (results in the API response) or `async` (results confirmed later through the payment webhook pipeline after `asyncDelaySeconds`) |
-| `appSettings.simulated.asyncDelaySeconds` | Test provider delay of async results in seconds, 0 to 3600 |
-| `appSettings.simulated.randomFailureRate` | Test provider failure rate of cards without a scenario, 0 to 1 |
 | `appSettings.sensitive.stripeSecretKey` | Stripe secret or restricted key |
-| `appSettings.sensitive.stripePublishableKey` | Stripe publishable key |
 | `appSettings.sensitive.stripeWebhookSecret` | Signing secret of the Stripe platform webhook endpoint |
 | `appSettings.sensitive.stripeConnectWebhookSecret` | Signing secret of the Stripe Connect webhook endpoint |
 | `appSettings.sensitive.adyenApiKey` | Adyen API key |
@@ -280,188 +280,13 @@ Payment settings are app settings in the database, and credentials are stored en
 | `appSettings.sensitive.adyenHmacKeyPrevious` | Previous Adyen HMAC key, accepted during a rotation |
 | `appSettings.sensitive.adyenWebhookPassword` | Adyen webhook Basic auth password |
 
-`appSettings.stripe.preAuthAmountCents` and `appSettings.stripe.platformFeePercent` moved to `appSettings.payments.*`, because they apply to every provider. The chart refuses the old names, also when `--reuse-values` carries them over from an earlier release. The upgrade copies the stored values to the new settings.
-
-Both Stripe endpoints send to `https://<api host>/v1/webhooks/payments/stripe`, Adyen to `https://<api host>/v1/webhooks/payments/adyen`. Settings > Payment can create the webhooks and store these values for you.
-
-### AI Settings
-
-AI settings are app settings in the database, and provider API keys are stored encrypted. An empty value keeps the one set in the dashboard. A fresh install starts at the default in parentheses.
-
-| Parameter | Setting |
-|-----------|---------|
-| `appSettings.chatbotAi.provider`, `appSettings.supportAi.provider` | `anthropic`, `openai`, `gemini`, or `deepseek` |
-| `appSettings.chatbotAi.effort`, `appSettings.supportAi.effort` | Reasoning effort: `low`, `medium`, or `high` (provider default) |
-| `appSettings.ai.<provider>.baseUrl` | API base URL of `anthropic`, `openai`, `gemini`, or `deepseek`, for a proxy or gateway. Must start with `https://` (the provider's public API) |
-| `appSettings.supportAi.tone` | Reply tone: `professional`, `friendly`, or `formal` |
-| `appSettings.ai.rateLimit.userPerMinute` | AI messages per user per minute, 1 to 1000 (10) |
-| `appSettings.ai.rateLimit.sitePerMinute` | Support AI drafts per site per minute (the support case's site), 1 to 100000 (60) |
-| `appSettings.ai.budget.userDailyTokens` | Tokens per user per day, 0 to 10000000000, 0 for no limit (2000000) |
-| `appSettings.ai.maxToolCallsPerTurn` | Tool calls the model may make in one reply, 1 to 100 (20) |
-| `appSettings.ai.attachments.maxBytes` | Largest attachment in bytes, 1 to 33554432 (10485760) |
-| `appSettings.ai.attachments.maxPerMessage` | Attachments per message, 1 to 20 (5) |
-| `appSettings.ai.budget.companyMonthlyTokens` | Tokens the whole company may use per calendar month, 0 to 1000000000000, 0 for no limit (0) |
-| `appSettings.ai.budget.siteMonthlyTokens` | Tokens per site per calendar month, the default for every site, 0 to 1000000000000, 0 for no limit (0) |
-| `appSettings.ai.budget.siteDailyTokens` | Tokens per site per day for insights and AI workers, 0 to 10000000000, 0 for no limit (300000) |
-| `appSettings.ai.budget.warnPercent` | Percent of a budget at which operators are warned, 1 to 100 (80) |
-| `appSettings.opsAi.enabled` | Operations AI for automatic insights and AI workers: `true` or `false` (`false`) |
-| `appSettings.opsAi.provider` | `anthropic`, `openai`, `gemini`, or `deepseek` (`anthropic`) |
-| `appSettings.opsAi.model` | Model name (empty: the provider's router model) |
-| `appSettings.opsAi.effort` | Reasoning effort: `low`, `medium`, or `high` (`low`) |
-| `appSettings.opsAi.systemPrompt` | System prompt (empty: the built-in prompt) |
-| `appSettings.driverAi.enabled` | Driver support AI, an automatic first answer when the driver allows it: `true` or `false` (`false`) |
-| `appSettings.driverAi.provider` | `anthropic`, `openai`, `gemini`, or `deepseek` (`anthropic`) |
-| `appSettings.driverAi.model` | Model name (empty: the provider's router model) |
-| `appSettings.driverAi.effort` | Reasoning effort: `low`, `medium`, or `high` (`low`) |
-| `appSettings.driverAi.systemPrompt` | System prompt (empty: the built-in prompt) |
-| `appSettings.driverAi.maxCasesPerDriverPerDay` | AI-analyzed requests per driver per day, 1 to 100 (3) |
-| `appSettings.driverAi.feedbackTimeoutHours` | Hours an answer waits for the driver's feedback before the request goes to the support team, 1 to 168 (24) |
-| `appSettings.ai.rateLimit.driverPerMinute` | Driver support AI requests per driver per minute, 1 to 1000 (2) |
-| `appSettings.ai.budget.driverDailyTokens` | Driver support tokens per driver per day, 0 to 10000000000, 0 for no limit (40000) |
-| `appSettings.aiInsights.station.enabled`, `session.enabled`, `authorization.enabled`, `reservation.enabled` | Automatic insights per subject: `true` or `false` (`true`) |
-| `appSettings.aiInsights.debounceSeconds` | Seconds a station insight waits before it re-reads the station state, 0 to 3600 (120) |
-| `appSettings.aiInsights.cooldownMinutes` | Minutes before the same subject gets a new insight, 1 to 10080 (60) |
-| `appSettings.aiInsights.siteIncidentThreshold` | Stations of one site going offline or faulted inside the debounce window that make one site incident insight, 2 to 1000 (3) |
-| `appSettings.aiInsights.maxPerSitePerDay` | Insights per site per day, 1 to 10000 (50) |
-| `appSettings.aiInsights.primaryLanguage` | Language of the insight summary: `en`, `de`, `es`, `zh`, or `zh-TW` (`en`) |
-| `appSettings.aiInsights.expireAfterDays` | Days after which a one-off event insight still open is closed expired, 1 to 365 (7) |
-| `appSettings.aiWorkers.networkSummary.enabled`, `stuckSessions.enabled`, `tariffAnomalies.enabled` | AI worker jobs: `true` or `false` (`false`) |
-| `appSettings.aiWorkers.stuckSessions.idleMinutes` | Minutes without a meter value or transaction event before an active session counts as stuck, 15 to 1440, below the stale session timeout (90) |
-| `appSettings.aiWorkers.stuckSessions.offlineEndAfterHours` | Hours a station stays offline before its stuck session gets the end-in-the-CSMS proposal (before that, advice to restore the connection), 1 to 720 (24) |
-| `appSettings.aiWorkers.stuckSessions.useModel` | Add a one-line model rationale to each stuck session proposal: `true` or `false` (`false`) |
-| `appSettings.aiWorkers.proposalTtlHours` | Hours a worker proposal waits for a decision, 1 to 168 (24) |
-| `appSettings.ai.mcp.enabled` | MCP server for external AI agents: `true` or `false` (`false`) |
-| `appSettings.ai.mcp.rateLimitPerMinute` | MCP calls per API key per minute, 1 to 10000 (60) |
-| `appSettings.ai.mcp.dailyCallsPerKey` | MCP calls per API key per day, 1 to 10000000 (5000) |
-| `appSettings.ai.mcp.allowWrites` | MCP write tools (station commands) run directly under the API key's own permissions and sites: `true` or `false` (`false`, read only) |
-| `appSettings.ai.mcp.allowedOrigins` | Browser origins allowed to call the MCP endpoint, a list of at most 50 `scheme://host[:port]` origins with `http` or `https` and no path, for example `[https://agent.example.com]`. Requests without an `Origin` header are allowed (none) |
-| `appSettings.sensitive.aiAnthropicApiKey` | Anthropic API key |
-| `appSettings.sensitive.aiOpenaiApiKey` | OpenAI API key |
-| `appSettings.sensitive.aiGeminiApiKey` | Google Gemini API key |
-| `appSettings.sensitive.aiDeepseekApiKey` | DeepSeek API key |
-
-`appSettings.chatbotAi` and `appSettings.supportAi` no longer take `temperature`, `topP`, or `topK`, and `appSettings.sensitive.chatbotAiApiKey` and `supportAiApiKey` were replaced by one key per provider. The chart refuses the old names when they hold a value, also when `--reuse-values` carries them over from an earlier release.
-
-AI uploads wait under `ai-uploads/quarantine/` in the S3 bucket until their checks pass. On a bucket you manage yourself, add a lifecycle rule that expires objects under the `ai-uploads/quarantine/` prefix after 1 day.
-
-Support case and AI chat attachments, station images and driver avatars upload straight from the browser to the bucket with a presigned POST: attachments and images from the CSMS, avatars from the driver portal. On a bucket you manage yourself, add a CORS rule that allows `POST` from both the CSMS and the portal origins, for example:
-
-```json
-[
-  {
-    "AllowedOrigins": ["https://csms.example.com", "https://portal.example.com"],
-    "AllowedMethods": ["POST"],
-    "AllowedHeaders": ["*"],
-    "MaxAgeSeconds": 3000
-  }
-]
-```
-
-Without it the browser blocks the upload and the attachment fails.
-
-`scripts/test-app-settings.sh` (`npm test`) renders the app settings with `helm template` and checks that every AI setting maps to its key, that out-of-range values and the removed AI keys fail the render, and that each provider API key maps to its encrypted setting in the sensitive settings Secret.
-
-### Password and Session Settings
-
-The password rules and sign-in lifetimes for operators and drivers are app settings, also set in Settings > Security > Passwords and Sessions. An empty value keeps the dashboard value and the key is not written. A value out of range, or of the wrong type, fails the render.
-
-| Parameter | Setting |
-|-----------|---------|
-| `appSettings.security.password.minLength` | Minimum password length, 8 to 64 (12 on a fresh install). New passwords are at most 128 characters |
-| `appSettings.security.password.requireUppercase`, `requireLowercase`, `requireNumber` | Require an uppercase letter, a lowercase letter, a number: `true` or `false` (on for a fresh install) |
-| `appSettings.security.password.requireSymbol` | Require a special character (a keyboard character that is not a letter, digit or space): `true` or `false` (off for a fresh install) |
-| `appSettings.security.session.operatorAccessMinutes` | Minutes between background checks of an operator sign-in, 5 to 1440 (60 on a fresh install) |
-| `appSettings.security.session.operatorRefreshDays` | Days an unused operator session stays signed in, 1 to 90 (30 on a fresh install) |
-| `appSettings.security.session.driverAccessMinutes` | Minutes between background checks of a driver sign-in, 5 to 1440 (60 on a fresh install) |
-| `appSettings.security.session.driverRefreshDays` | Days an unused driver session stays signed in, 1 to 365 (30 on a fresh install) |
-
-Password rules apply the next time someone sets a password, and current passwords keep working. Lifetimes apply at sign-in and at each background renewal.
-
-### Required MFA Settings
-
-Who must use MFA at operator sign-in is an app setting, also set in Settings > Security > MFA. An empty value keeps the dashboard value and the key is not written. An unsupported value fails the render. Quote `mfaRequired` in a values file (`mfaRequired: "off"`): YAML reads an unquoted `off` as the boolean false, which fails the render. `all` and `roles` fail the render when `mfaEmailEnabled` and `mfaTotpEnabled` are both `false`, since no operator without a phone could set up MFA.
-
-| Parameter | Setting |
-|-----------|---------|
-| `appSettings.security.mfaRequired` | `"off"`, `"all"` or `"roles"`, quoted (off on a fresh install) |
-| `appSettings.security.mfaRequiredRoles` | Role names that must use MFA when `mfaRequired` is `roles`, each a non-empty name of at most 100 characters listed once, at most 50 roles, for example `[Admin]`. Required with `roles` |
-| `appSettings.security.mfaRequireDrivers` | `true` or `false`: every driver must use MFA at portal sign-in (off on a fresh install). `true` fails the render when `mfaEmailEnabled` and `mfaTotpEnabled` are both `false` |
-
-### Passkey Settings
-
-Passkeys and security keys (WebAuthn) need HTTPS on a domain. The two switches are app settings, also set in Settings > Security > MFA. An empty value keeps the dashboard value and the key is not written. Anything but `true`, `false` or `""` fails the render, and passkey sign-in fails the render while passkeys are set to `false`.
-
-| Parameter | Setting |
-|-----------|---------|
-| `appSettings.security.mfaWebauthnEnabled` | Passkeys and security keys as a second factor (on on a fresh install) |
-| `appSettings.security.mfaPasskeyLoginEnabled` | Passwordless operator sign-in with a passkey (off on a fresh install) |
-| `api.env.webauthnRpId` | Relying party ID (`WEBAUTHN_RP_ID`): empty uses the CSMS host for operators and the portal host for drivers. Case does not matter: it renders lowercased. It must be the CSMS host or a parent domain of it. The portal shares it only when it is also a parent of the portal host; otherwise the portal uses its own host, and the install notes say so. Any other value fails the render, and so do an IP address, a single label other than `localhost`, and any value while the CSMS host is an IP address (browsers refuse passkeys there). Changing it later makes registered passkeys unusable |
-
-### SIM Provider Settings
-
-The SIM provider and station signal settings are app settings, also set in Settings > Integrations > SIM Providers. Both switches are off on a fresh install: nothing calls a SIM provider or reads a station until one is on. An empty value keeps the dashboard value and the key is not written. A value out of range, or of the wrong type, fails the render. The Hologram API key and the 1NCE client secret are secrets entered in the dashboard; the chart has no value for them (`appSettings.sim.oneNceClientSecret` fails the render).
-
-| Parameter | Setting |
-|-----------|---------|
-| `appSettings.sim.hologramEnabled` | Hologram SIM provider: `true` or `false` (off on a fresh install) |
-| `appSettings.sim.hologramOrgId` | Hologram organization id, 1 to 15 digits (quote it) |
-| `appSettings.sim.oneNceEnabled` | 1NCE SIM provider: `true` or `false` (off on a fresh install) |
-| `appSettings.sim.oneNceClientId` | 1NCE Management API client id (1NCE Portal, Account, Management API Access): 1 to 128 printable characters without a space or colon |
-| `appSettings.sim.sessionsFetchDays` | Default period of a Refresh in days, 1 to 31 (7 on a fresh install) |
-| `appSettings.sim.stationSignalEnabled` | Read the signal from stations on Refresh: `true` or `false` (off on a fresh install) |
-| `appSettings.sim.signalAlertBelowDbm` | Low signal alert threshold in dBm, -140 to -40 (off on a fresh install; turn it off in the dashboard) |
-| `appSettings.sim.ocpp16SignalKeys` | OCPP 1.6 configuration keys read for the signal, for example `[SignalStrength]`: at most 20 names of at most 50 characters, each listed once |
-| `appSettings.sim.signalGoodDbm`, `signalFairDbm` | Signal grade thresholds in dBm, -140 to -40, good above fair (-65 and -85 on a fresh install) |
-
-### Payment Terminal Settings
-
-The ID TECH payment terminal settings are app settings, also set in Settings > Integrations > Payment Terminals. The provider is off on a fresh install. An empty value keeps the dashboard value and the key is not written. A value out of range, or of the wrong type, fails the render. The ID TECH API key, API secret and webhook secret are secrets entered in the dashboard; the chart has no value for them (`appSettings.paymentTerminals.idtechApiKey`, `idtechApiSecret` and `idtechWebhookSecret` fail the render).
-
-| Parameter | Setting |
-|-----------|---------|
-| `appSettings.paymentTerminals.idtechEnabled` | ID TECH payment terminal provider: `true` or `false` (off on a fresh install) |
-| `appSettings.paymentTerminals.idtechEnvironment` | ID TECH environment: `sandbox` or `production` (`sandbox` on a fresh install) |
-| `appSettings.paymentTerminals.idtechMerchantId` | ID TECH merchant id: 1 to 64 letters, numbers, `_` or `-` |
-| `paymentTerminals.allowSimulatedProvider` | Allows the simulated payment terminal provider in the API and worker, `PAYMENT_TERMINALS_ALLOW_SIMULATED`: `false` (default) or `true`. It moves no money, so keep it `false` in production |
-
-`PAYMENT_TERMINAL_TEST_BASE_URL`, which points the ID TECH adapter at a local mock server, is for the local development stack only: the render fails when `paymentTerminals.testBaseUrl` or `<api|ocpp|worker|ocpi>.env.paymentTerminalTestBaseUrl` is set.
+The payment provider, amounts and the Adyen account are set in Settings > Payment.
 
 ### Load Management Settings
 
 | Parameter | Setting |
 |-----------|---------|
 | `loadManagement.allowSimulatedEnergyAssets` | Allows simulated battery and solar readings in load management in the API and worker, and in the demo seed job (`seedDemo`), `ENERGY_ASSETS_ALLOW_SIMULATED`: `false` (default) or `true`. Simulated readings are not real site data, so keep it `false` in production |
-| `appSettings.fleetCharging.enabled` | Route-aware charging (the departure planner, its charging profiles and the Departure Aware strategy), also set in Settings > Integrations & Features: `true` or `false` applies that value on every install and upgrade. Empty (the default) renders nothing and keeps the dashboard value (off on a fresh install). Anything else fails the render |
-
-### Driver RFID Card Settings
-
-| Parameter | Setting |
-|-----------|---------|
-| `appSettings.portal.rfidSelfServiceEnabled` | Whether drivers add, rename, deactivate, reactivate and remove their own RFID cards in the portal and the mobile app, also set in Settings > Integrations & Features > RFID Cards. `false`: drivers only see their cards and the operator manages them. `true` or `false` applies that value on every install and upgrade. Empty (the default) renders nothing and keeps the dashboard value (on on a fresh install). Anything else fails the render |
-
-### Station Unit Settings
-
-| Parameter | Setting |
-|-----------|---------|
-| `appSettings.features.stationUnitsEnabled` | Station units (one OCPP station split into named physical charger boxes), also set in Settings > Integrations & Features > Station: `true` or `false` applies that value on every install and upgrade. Empty (the default) renders nothing and keeps the dashboard value (off on a fresh install). `false` is skipped, with a log line, while a station uses units, as the dashboard refuses it. Anything else fails the render |
-
-### OCPP Data Plan Settings
-
-The OCPP values sent to stations at every boot are app settings, one set per station data plan, also set in Settings > Integrations & Features > OCPP. `appSettings.ocpp` is the Wi-Fi or wired plan (the default; `meterValueInterval` and `sampledMeasurands` are its AC readings while charging), `appSettings.ocpp.dc` its DC readings while charging, and `appSettings.ocpp.cellular` (with `cellular.dc`) the Cellular plan. An empty value keeps the dashboard value and the key is not written; the database migration seeds the shipped values. A value out of range, or a measurand list that is not comma-separated names, fails the render.
-
-| Parameter | Setting |
-|-----------|---------|
-| `appSettings.ocpp.heartbeatInterval`, `cellular.heartbeatInterval` | Heartbeat interval in seconds, 30 to 86400 (900 and 3600 shipped) |
-| `appSettings.ocpp.csmsPingInterval`, `cellular.csmsPingInterval` | Seconds without a frame from a station before the CSMS pings it, 30 to 3600 (120 and 240 shipped) |
-| `appSettings.ocpp.meterValueInterval`, `dc.meterValueInterval`, `cellular.meterValueInterval`, `cellular.dc.meterValueInterval` | Reading interval while charging in seconds, AC and DC, 5 to 3600 (60, 30, 300 and 60 shipped) |
-| `appSettings.ocpp.sampledMeasurands`, `dc.sampledMeasurands`, `cellular.sampledMeasurands`, `cellular.dc.sampledMeasurands` | Values read while charging, AC and DC |
-| `appSettings.ocpp.clockAlignedInterval`, `cellular.clockAlignedInterval` | Idle reading interval in seconds, 0 (off) or 60 to 86400 (900 and 0 shipped) |
-| `appSettings.ocpp.alignedMeasurands`, `txEndedMeasurands` and their `cellular.` keys | Idle reading values and values at the end of a session (`Energy.Active.Import.Register` shipped) |
-| `ocpp.env.wsCompression` | WebSocket compression (permessage-deflate) on the station listeners, `OCPP_WS_COMPRESSION`: `true` (default) or `false` |
-
-Keep the idle timeout of an ingress or gateway in front of the OCPP service above the largest CSMS or station ping interval plus 30 seconds.
-
-`SIM_PROVIDER_TEST_BASE_URL`, which points the SIM provider adapters at a local mock server, is for the local development stack only: the render fails when `simProviders.testBaseUrl` or `<api|ocpp|worker|ocpi>.env.simProviderTestBaseUrl` is set.
 
 ### Database Connections
 
@@ -561,7 +386,7 @@ Each service gets its own hostname via HTTPRoute.
 | `ocpp.evtivity.dev` | OCPP WebSocket |
 | `ocpi.evtivity.dev` | OCPI server |
 
-The API host also serves the bus depot interface (VDV 463): depot management systems open a WebSocket to `wss://<api host>/vdv463` (trailing slash optional). The API route (path `/`) carries it, WebSocket upgrades included, so it needs no route of its own. The API refuses plain `ws://` connections outside development: terminate TLS at the gateway and set `api.env.trustProxy` (see "Behind a Proxy") so the API trusts its `X-Forwarded-Proto`. The interface is off on a fresh install. Turn it on in the dashboard, or set `appSettings.features.vdv463Enabled` to `true` or `false` to apply that value on every install and upgrade (default `""` renders nothing and keeps the dashboard value).
+The API host also serves the bus depot interface (VDV 463): depot management systems open a WebSocket to `wss://<api host>/vdv463` (trailing slash optional). The API route (path `/`) carries it, WebSocket upgrades included, so it needs no route of its own. The API refuses plain `ws://` connections outside development: terminate TLS at the gateway and set `api.env.trustProxy` (see "Behind a Proxy") so the API trusts its `X-Forwarded-Proto`. The interface is off on a fresh install. Turn it on in Settings > Integrations & Features > Bus Depot Systems.
 
 The install script prompts for gateway implementation:
 
