@@ -321,6 +321,52 @@ expect_fail "company.bic" 'appSettings.company.bic "COBADEF" is not supported' -
 expect_fail "company.bankAccountHolder" 'appSettings.company.bankAccountHolder is not supported' --set "appSettings.company.bankAccountHolder=$(printf 'x%.0s' $(seq 71))"
 expect_fail "invoice.epcQrEnabled" 'appSettings.invoice.epcQrEnabled "yes" is not supported' --set-string appSettings.invoice.epcQrEnabled=yes
 
+# Invoice seller tax IDs: empty keeps the dashboard value, the VAT ID renders
+# without spaces in upper case, the removed taxId and taxIdLabel keys fail
+# (empty values from an older values file still render), a VAT ID without a
+# country prefix or over 16 characters and a tax number over 32 characters fail.
+if render "$TMP/seller-default.json"; then
+  if r=$(expect_json "$TMP/seller-default.json" '{"company.vatId":"","company.taxNumber":""}'); then ok; else bad "seller default: $r"; fi
+  if node -e 'const g = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.exit("company.taxId" in g || "company.taxIdLabel" in g ? 1 : 0)' "$TMP/seller-default.json"; then ok; else bad "seller default: a removed key rendered"; fi
+else
+  bad "seller default: render failed: $(head -1 "$TMP/render.err")"
+fi
+if render "$TMP/seller-set.json" --set-string 'appSettings.company.vatId= de 123 456 789 ' --set-string 'appSettings.company.taxNumber=12/345/67890'; then
+  if r=$(expect_json "$TMP/seller-set.json" '{"company.vatId":"DE123456789","company.taxNumber":"12/345/67890"}'); then ok; else bad "seller set: $r"; fi
+else
+  bad "seller set: render failed: $(head -1 "$TMP/render.err")"
+fi
+if render "$TMP/seller-old-empty.json" --set-string appSettings.company.taxId= --set-string appSettings.company.taxIdLabel=; then ok; else bad "seller old keys empty: $(head -1 "$TMP/render.err")"; fi
+expect_fail "company.taxId removed" 'appSettings.company.taxId was removed: set company.vatId or company.taxNumber' --set appSettings.company.taxId=DE123456789
+expect_fail "company.taxIdLabel removed" 'appSettings.company.taxIdLabel was removed: set company.vatId or company.taxNumber' --set appSettings.company.taxIdLabel=Steuernummer
+expect_fail "company.vatId prefix" 'appSettings.company.vatId "123456789" is not supported' --set-string appSettings.company.vatId=123456789
+expect_fail "company.vatId length" 'appSettings.company.vatId "DE123456789012345" is not supported' --set-string appSettings.company.vatId=DE123456789012345
+expect_fail "company.taxNumber" 'appSettings.company.taxNumber is not supported' --set "appSettings.company.taxNumber=$(printf '1%.0s' $(seq 33))"
+
+# Invoice payment QR fallback and PDF attachment: empty keeps the dashboard
+# value, plain text and an https URL render, another URL scheme, a value over
+# 300 characters and a non-boolean switch fail.
+if render "$TMP/invoice-new-default.json"; then
+  if r=$(expect_json "$TMP/invoice-new-default.json" '{"invoice.paymentQrFallback":"","invoice.attachPdfToDriverEmail":""}'); then ok; else bad "invoice new default: $r"; fi
+else
+  bad "invoice new default: render failed: $(head -1 "$TMP/render.err")"
+fi
+if render "$TMP/invoice-new-url.json" --set-string 'appSettings.invoice.paymentQrFallback=https://pay.example.com/i/{invoiceNumber}?amount={amount}&currency={currency}' --set appSettings.invoice.attachPdfToDriverEmail=true; then
+  if r=$(expect_json "$TMP/invoice-new-url.json" '{"invoice.paymentQrFallback":"https://pay.example.com/i/{invoiceNumber}?amount={amount}&currency={currency}","invoice.attachPdfToDriverEmail":true}'); then ok; else bad "invoice new url: $r"; fi
+else
+  bad "invoice new url: render failed: $(head -1 "$TMP/render.err")"
+fi
+if render "$TMP/invoice-new-text.json" --set-string 'appSettings.invoice.paymentQrFallback=Invoice {invoiceNumber} {amount} {currency}' --set appSettings.invoice.attachPdfToDriverEmail=false; then
+  if r=$(expect_json "$TMP/invoice-new-text.json" '{"invoice.paymentQrFallback":"Invoice {invoiceNumber} {amount} {currency}","invoice.attachPdfToDriverEmail":false}'); then ok; else bad "invoice new text: $r"; fi
+else
+  bad "invoice new text: render failed: $(head -1 "$TMP/render.err")"
+fi
+expect_fail "paymentQrFallback http" 'appSettings.invoice.paymentQrFallback is not supported. Use plain text or an https:// URL' --set-string 'appSettings.invoice.paymentQrFallback=http://pay.example.com/{invoiceNumber}'
+expect_fail "paymentQrFallback javascript" 'appSettings.invoice.paymentQrFallback is not supported. Use plain text or an https:// URL' --set-string 'appSettings.invoice.paymentQrFallback=javascript:alert(1)'
+expect_fail "paymentQrFallback ftp" 'appSettings.invoice.paymentQrFallback is not supported. Use plain text or an https:// URL' --set-string 'appSettings.invoice.paymentQrFallback=ftp://example.com/{invoiceNumber}'
+expect_fail "paymentQrFallback length" 'appSettings.invoice.paymentQrFallback is not supported. Use one line of at most 300 characters' --set "appSettings.invoice.paymentQrFallback=$(printf 'x%.0s' $(seq 301))"
+expect_fail "attachPdfToDriverEmail" 'appSettings.invoice.attachPdfToDriverEmail "yes" is not supported' --set-string appSettings.invoice.attachPdfToDriverEmail=yes
+
 # Charger plate colors: empty renders no key (the dashboard value stays), a
 # color renders lowercase, anything but # and 6 hex digits fails.
 if render "$TMP/charger-colors-default.json"; then

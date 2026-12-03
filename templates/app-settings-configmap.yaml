@@ -446,7 +446,13 @@
 {{- fail "appSettings.pdf.footer is not supported. Use plain text of at most 5 lines and 500 characters." }}
 {{- end }}
 {{- $company := .Values.appSettings.company | default dict }}
-{{- $sellerLimits := dict "taxId" 64 "taxIdLabel" 40 "registrationNumber" 100 "invoiceEmail" 254 "invoicePhone" 40 }}
+{{- range $field := list "taxId" "taxIdLabel" }}
+{{- $old := index $company $field }}
+{{- if and (not (kindIs "invalid" $old)) (ne (toString $old) "") }}
+{{- fail (printf "appSettings.company.%s was removed: set company.vatId or company.taxNumber. Remove it from your values (with --reuse-values, add --set appSettings.company.%s=null)." $field $field) }}
+{{- end }}
+{{- end }}
+{{- $sellerLimits := dict "taxNumber" 32 "registrationNumber" 100 "invoiceEmail" 254 "invoicePhone" 40 }}
 {{- range $field, $max := $sellerLimits }}
 {{- $value := index $company $field | default "" | toString }}
 {{- if or (regexMatch "[\\x00-\\x1f\\x7f]" $value) (gt (len (regexFindAll "(?s)." (trim $value) -1)) (int $max)) }}
@@ -456,6 +462,10 @@
 {{- $invoiceEmail := $company.invoiceEmail | default "" | toString | trim }}
 {{- if and (ne $invoiceEmail "") (not (regexMatch "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$" $invoiceEmail)) }}
 {{- fail (printf "appSettings.company.invoiceEmail %q is not supported. Use an email address, or leave it empty." $invoiceEmail) }}
+{{- end }}
+{{- $vatId := regexReplaceAll "\\s+" ($company.vatId | default "" | toString) "" | upper }}
+{{- if and (ne $vatId "") (not (regexMatch "^[A-Z]{2}[0-9A-Z+*]{2,14}$" $vatId)) }}
+{{- fail (printf "appSettings.company.vatId %q is not supported. Use a VAT ID with its country prefix (two letters, then 2 to 14 letters, digits, + or *), or leave it empty." $vatId) }}
 {{- end }}
 {{- $bankLimits := dict "bankAccountHolder" 70 "bankName" 100 }}
 {{- range $field, $max := $bankLimits }}
@@ -517,6 +527,18 @@
 {{- $epcQrEnabled := $invoice.epcQrEnabled }}
 {{- if not (or (kindIs "bool" $epcQrEnabled) (kindIs "invalid" $epcQrEnabled) (eq (toString $epcQrEnabled) "")) }}
 {{- fail (printf "appSettings.invoice.epcQrEnabled %q is not supported. Use true, false, or \"\" to keep the value set in the dashboard." (toString $epcQrEnabled)) }}
+{{- end }}
+{{- $attachPdf := $invoice.attachPdfToDriverEmail }}
+{{- if not (or (kindIs "bool" $attachPdf) (kindIs "invalid" $attachPdf) (eq (toString $attachPdf) "")) }}
+{{- fail (printf "appSettings.invoice.attachPdfToDriverEmail %q is not supported. Use true, false, or \"\" to keep the value set in the dashboard." (toString $attachPdf)) }}
+{{- end }}
+{{- $paymentQrFallback := $invoice.paymentQrFallback | default "" | toString }}
+{{- if or (regexMatch "[\\x00-\\x1f\\x7f]" $paymentQrFallback) (gt (len (regexFindAll "(?s)." (trim $paymentQrFallback) -1)) 300) }}
+{{- fail "appSettings.invoice.paymentQrFallback is not supported. Use one line of at most 300 characters, or leave it empty." }}
+{{- end }}
+{{- $paymentQrFallback = trim $paymentQrFallback }}
+{{- if and (regexMatch "^[A-Za-z][A-Za-z0-9+.-]*:" $paymentQrFallback) (not (regexMatch "(?i)^https://" $paymentQrFallback)) }}
+{{- fail "appSettings.invoice.paymentQrFallback is not supported. Use plain text or an https:// URL. Other URL schemes are refused." }}
 {{- end }}
 {{- $platformFeePercent := "" }}
 {{- if or (kindIs "float64" $payments.platformFeePercent) (kindIs "int64" $payments.platformFeePercent) (kindIs "int" $payments.platformFeePercent) }}{{ $platformFeePercent = printf "%f" (float64 $payments.platformFeePercent) }}{{ else if not (kindIs "invalid" $payments.platformFeePercent) }}{{ $platformFeePercent = toString $payments.platformFeePercent }}{{ end }}
@@ -771,8 +793,8 @@ data:
       "company.state": {{ .Values.appSettings.company.state | toJson }},
       "company.zip": {{ .Values.appSettings.company.zip | toJson }},
       "company.country": {{ .Values.appSettings.company.country | toJson }},
-      "company.taxId": {{ .Values.appSettings.company.taxId | default "" | toString | trim | toJson }},
-      "company.taxIdLabel": {{ .Values.appSettings.company.taxIdLabel | default "" | toString | trim | toJson }},
+      "company.vatId": {{ $vatId | toJson }},
+      "company.taxNumber": {{ $company.taxNumber | default "" | toString | trim | toJson }},
       "company.registrationNumber": {{ .Values.appSettings.company.registrationNumber | default "" | toString | trim | toJson }},
       "company.invoiceEmail": {{ .Values.appSettings.company.invoiceEmail | default "" | toString | trim | toJson }},
       "company.invoicePhone": {{ .Values.appSettings.company.invoicePhone | default "" | toString | trim | toJson }},
@@ -799,6 +821,8 @@ data:
       "prepaid.lowCreditThresholdCents": {{ atoi $lowCreditThresholdCents }},
       "invoice.paymentTermsDays": {{ if eq $paymentTermsDays "" }}""{{ else }}{{ atoi $paymentTermsDays }}{{ end }},
       "invoice.epcQrEnabled": {{ if kindIs "bool" $epcQrEnabled }}{{ $epcQrEnabled | toJson }}{{ else }}""{{ end }},
+      "invoice.paymentQrFallback": {{ $paymentQrFallback | toJson }},
+      "invoice.attachPdfToDriverEmail": {{ if kindIs "bool" $attachPdf }}{{ $attachPdf | toJson }}{{ else }}""{{ end }},
       "pdf.logo": {{ $pdfLogo | toJson }},
       "pdf.footer": {{ $pdfFooter | toJson }},
       "session.staleTimeoutHours": {{ .Values.appSettings.session.staleTimeoutHours | toJson }},

@@ -721,15 +721,17 @@ appSettings:
     zip: "94105"
     country: "US"
     # Invoice seller details printed in the "From" block of every invoice and
-    # credit note PDF, under the company name and address above: the tax ID
-    # (for example a VAT ID), the label printed before it (empty prints "Tax
-    # ID" in the invoice language), the company registration number, and the
-    # contact email and phone for invoices. One line each, at most 64, 40,
-    # 100, 254 and 40 characters. Leave empty to keep the value set in
-    # Settings > Company (empty on a fresh install, and an empty field is left
-    # off the invoice).
-    taxId: ""
-    taxIdLabel: ""
+    # credit note PDF, under the company name and address above: the VAT ID
+    # (country prefix first, for example DE123456789; stored without spaces in
+    # upper case: two letters, then 2 to 14 letters, digits, + or *), the tax
+    # number from the tax office (Steuernummer), the company registration
+    # number, and the contact email and phone for invoices. One line each, at
+    # most 16, 32, 100, 254 and 40 characters. Leave empty to keep the value
+    # set in Settings > Company (empty on a fresh install, and an empty field
+    # is left off the invoice). The earlier taxId and taxIdLabel keys were
+    # removed: setting either fails the render.
+    vatId: ""
+    taxNumber: ""
     registrationNumber: ""
     invoiceEmail: ""
     invoicePhone: ""
@@ -790,6 +792,18 @@ appSettings:
     # IBAN is set: true or false. Leave empty to keep the value set in
     # Settings > Company (on for a fresh install).
     epcQrEnabled: ""
+    # Payment QR code printed on open invoices that get no EPC QR code (currency
+    # not EUR, no IBAN, or the EPC QR code off): plain text or an https:// URL,
+    # with the variables {invoiceNumber}, {amount} (decimal with a dot) and
+    # {currency}. One line of at most 300 characters; a value that starts with
+    # any other URL scheme (http:, javascript:, ftp: and so on) fails the
+    # render. Leave empty to keep the value set in Settings > Payment (empty,
+    # no QR code, on a fresh install).
+    paymentQrFallback: ""
+    # Attach the invoice PDF to the invoice and credit note emails sent to
+    # drivers: true or false. Leave empty to keep the value set in Settings >
+    # Payment (off on a fresh install).
+    attachPdfToDriverEmail: ""
   # Route-aware charging: the departure planner, its charging profiles and
   # the Departure Aware load management strategy. Departure entry and the
   # readiness views work while it is off. true or false sets it on every
