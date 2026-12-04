@@ -208,6 +208,12 @@
 {{- fail (printf "appSettings.mobile.app.androidPackageNames entry %q is not an Android application id, for example com.evtivity.driver." (toString $package)) }}
 {{- end }}
 {{- end }}
+{{- /* The Android attestation service account is a private key: the app settings
+  Secret carries it (app-settings-secret.yaml), never this ConfigMap. With an
+  existing sensitive Secret the chart renders no Secret, so the value would be lost. */}}
+{{- if and .Values.appSettings.sensitive.existingSecret .Values.appSettings.mobile.attestation.androidServiceAccount }}
+{{- fail "appSettings.mobile.attestation.androidServiceAccount is not used with appSettings.sensitive.existingSecret: add the key mobile.attestation.android.serviceAccountEnc to sensitive-settings.json of that Secret instead, and remove the value." }}
+{{- end }}
 {{- /* The names of the settings the values set that the CSMS owns, never their values:
   the settings job logs them and records them as ignored. */}}
 {{- $ignoredNames := list }}
@@ -239,7 +245,6 @@ data:
       "mobile.attestation.ios.environment": {{ .Values.appSettings.mobile.attestation.iosEnvironment | toJson }},
       "mobile.attestation.android.cloudProjectNumber": {{ .Values.appSettings.mobile.attestation.androidCloudProjectNumber | toJson }},
       "mobile.attestation.android.packageName": {{ .Values.appSettings.mobile.attestation.androidPackageName | toJson }},
-      "mobile.attestation.android.serviceAccountEnc": {{ .Values.appSettings.mobile.attestation.androidServiceAccount | toJson }},
       "mobile.app.urlSchemes": {{ $mobileUrlSchemes | toJson }},
       "mobile.app.androidPackageNames": {{ $mobileAndroidPackages | toJson }},
       {{- range $key, $value := $storageSettings }}

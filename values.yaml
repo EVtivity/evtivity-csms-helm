@@ -682,6 +682,10 @@ appSettings:
       iosEnvironment: development
       androidCloudProjectNumber: ""
       androidPackageName: ""
+      # Google service account JSON key (a private key). Pass it with --set-file,
+      # never commit it. It renders into the app settings Secret, not a ConfigMap.
+      # With sensitive.existingSecret, put mobile.attestation.android.serviceAccountEnc
+      # into that Secret instead: setting it here then fails the render.
       androidServiceAccount: ""
     # The operator's mobile app builds (mobile repo brands/index.js). The API
     # accepts a card 3D Secure return URL from the app (Adyen) only when it

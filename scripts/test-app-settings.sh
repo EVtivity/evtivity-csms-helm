@@ -121,6 +121,45 @@ else
   bad "no provider key: render failed: $(head -1 "$TMP/render.err")"
 fi
 
+# PL-M1: the Android attestation service account (a private key) renders into
+# the app settings Secret, and no ConfigMap of the chart holds a key ending in Enc
+# even with every secret value set. With an existing sensitive Secret it fails.
+SA='{"type":"service_account","private_key":"-----BEGIN PRIVATE KEY-----\\nX\\n-----END PRIVATE KEY-----\\n"}'
+printf '%s' "$SA" > "$TMP/sa.json"
+if render_secret "$TMP/secret-sa.json" --set-file "appSettings.mobile.attestation.androidServiceAccount=$TMP/sa.json"; then
+  if node -e '
+    const got = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    process.exit(got["mobile.attestation.android.serviceAccountEnc"] === process.argv[2] ? 0 : 1);
+  ' "$TMP/secret-sa.json" "$SA"; then ok; else bad "android service account: not in the Secret"; fi
+else
+  bad "android service account: Secret render failed: $(head -1 "$TMP/render.err")"
+fi
+SENS=()
+for k in smtpPassword ftpPassword twilioAuthToken s3AccessKeyId s3SecretAccessKey stripeSecretKey \
+  stripeWebhookSecret stripeConnectWebhookSecret adyenApiKey adyenHmacKey adyenHmacKeyPrevious \
+  adyenWebhookPassword recaptchaSecretKey googleMapsApiKey pncHubjectClientSecret aiAnthropicApiKey \
+  aiOpenaiApiKey aiGeminiApiKey aiDeepseekApiKey; do
+  SENS+=(--set "appSettings.sensitive.$k=secret-$k")
+done
+if helm template t "$CHART" "${S[@]}" "${SENS[@]}" --set-file "appSettings.mobile.attestation.androidServiceAccount=$TMP/sa.json" \
+  > "$TMP/all.yaml" 2> "$TMP/all.err"; then
+  if r=$(node -e '
+    const docs = require("fs").readFileSync(process.argv[1], "utf8").split(/^---$/m);
+    const hits = [];
+    for (const d of docs) {
+      if (!/^kind: ConfigMap$/m.test(d)) continue;
+      const name = (d.match(/^  name: (.+)$/m) || [])[1];
+      for (const m of d.matchAll(/["\x27]?([A-Za-z0-9_.-]*Enc)["\x27]?\s*:/g)) hits.push(name + " " + m[1]);
+      if (d.includes("PRIVATE KEY") || d.includes("secret-")) hits.push(name + " holds a secret value");
+    }
+    if (hits.length) { console.log(hits.join(", ")); process.exit(1); }
+  ' "$TMP/all.yaml"); then ok; else bad "ConfigMap holds a secret: $r"; fi
+else
+  bad "full render with secrets: $(head -1 "$TMP/all.err")"
+fi
+expect_fail "android service account with existingSecret" 'add the key mobile.attestation.android.serviceAccountEnc' \
+  --set appSettings.sensitive.existingSecret=ext --set-file "appSettings.mobile.attestation.androidServiceAccount=$TMP/sa.json"
+
 # Guest start limits per client IP: empty keeps the dashboard value, a whole
 # number from 0 to 10000 is written, anything else fails.
 if render "$TMP/guest-default.json"; then
@@ -144,7 +183,9 @@ if render "$TMP/deploy-default.json"; then
     const got = Object.keys(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")));
     const exact = new Set(["notifications.webhookAllowedPrivateHosts", "guest.startsPerIpPerHour",
       "guest.declinesPerIpPerHour", "system.updateCheckEnabled"]);
-    const other = got.filter((k) => !k.endsWith("Enc") && !exact.has(k) && !/^(s3|mobile)\./.test(k));
+    const other = got.filter((k) => !exact.has(k) && !/^(s3|mobile)\./.test(k));
+    const secrets = got.filter((k) => k.endsWith("Enc"));
+    if (secrets.length) { console.log("secret keys rendered: " + secrets.join(", ")); process.exit(1); }
     if (other.length) { console.log("dashboard keys rendered: " + other.join(", ")); process.exit(1); }
     if (!got.includes("s3.bucket") || !got.includes("mobile.app.urlSchemes")) process.exit(1);
   ' "$TMP/deploy-default.json"; then ok; else bad "defaults: a dashboard key is rendered"; fi
@@ -633,12 +674,16 @@ expect_fail "s3.allowedPrivateHosts too many" 'more than 20 hosts' --set appSett
 expect_fail "s3.allowedPrivateHosts string" 'must be a list of host names' --set appSettings.s3.provider=s3-compatible --set appSettings.s3.endpoint=https://s3.example.com --set-string appSettings.s3.allowedPrivateHosts=minio.local
 
 # storage.imgSrc: the origins go into the CSP img-src of both nginx ConfigMaps;
-# anything that is not scheme://host[:port] fails the render.
+# anything that is not scheme://host[:port] fails the render. Every location that
+# sets its own headers repeats them: the CSMS has four (the .mjs assets location
+# included), the portal three.
 for app in csms portal; do
+  want=3
+  [ "$app" = csms ] && want=4
   if helm template t "$CHART" "${S[@]}" --show-only "templates/$app-nginx-configmap.yaml" \
     --set 'storage.imgSrc=https://s3.example.com  http://minio.internal:9000 https://*.example.net' > "$TMP/csp.yaml" 2> "$TMP/csp.err"; then
     n=$(grep -c "https://\*.amazonaws.com https://s3.example.com http://minio.internal:9000 https://\*.example.net" "$TMP/csp.yaml")
-    if [ "$n" -eq 3 ]; then ok; else bad "storage.imgSrc $app: origins in $n locations, want 3"; fi
+    if [ "$n" -eq "$want" ]; then ok; else bad "storage.imgSrc $app: origins in $n locations, want $want"; fi
   else
     bad "storage.imgSrc $app: render failed: $(head -1 "$TMP/csp.err")"
   fi
