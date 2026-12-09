@@ -123,9 +123,10 @@ ocpp:
   # TLS for station connections. Enables SP3 mTLS (client cert validation).
   # SP0-SP2 stations can also connect on this port (no client cert required).
   # Creates a LoadBalancer Service on port 8443 for direct station access.
-  # Requires a TLS Secret with tls.crt, tls.key, and ca.crt.
+  # Off by default. Turning it on requires certSecret: a TLS Secret with
+  # tls.crt, tls.key and ca.crt (scripts/install.sh creates one and sets both).
   tls:
-    enabled: true
+    enabled: false
     port: 8443
     certSecret: ""
     # Annotations for the TLS LoadBalancer Service (e.g. AWS NLB config).
