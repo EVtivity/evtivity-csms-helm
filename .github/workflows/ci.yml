@@ -1,0 +1,140 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'v[0-9]*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HELM_VERSION: v3.22.1
+
+jobs:
+  chart:
+    name: Lint and render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: azure/setup-helm@v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      # Placeholder secrets: the chart refuses to render without them.
+      - name: Set placeholder secrets
+        run: |
+          cat > "$RUNNER_TEMP/secrets.yaml" << 'EOF'
+          secrets:
+            databaseUrl: postgres://u:p@db:5432/evtivity
+            redisUrls:
+              api: redis://api:p@r:6379
+              ocpp: redis://ocpp:p@r:6379
+              ocpi: redis://ocpi:p@r:6379
+              worker: redis://worker:p@r:6379
+              css: redis://css:p@r:6379
+            jwtSecret: placeholderplaceholderplaceholder12
+            settingsEncryptionKey: placeholderplaceholderplaceholder12
+          initialAdmin:
+            password: PlaceholderPassw0rd!
+          EOF
+
+      - name: Helm lint
+        run: helm lint . -f "$RUNNER_TEMP/secrets.yaml"
+
+      - name: Helm template (default values)
+        run: |
+          helm template t . -f "$RUNNER_TEMP/secrets.yaml" > "$RUNNER_TEMP/default.yaml"
+          fail=0
+          for line in 'NOTIFICATIONS_ALLOW_TEST_SINK: "false"' 'PAYMENT_TERMINALS_ALLOW_SIMULATED: "false"' \
+            'ENERGY_ASSETS_ALLOW_SIMULATED: "false"'; do
+            if grep -qF "$line" "$RUNNER_TEMP/default.yaml"; then echo "ok: $line"; else echo "missing: $line"; fail=1; fi
+          done
+          exit $fail
+
+      - name: Helm template (every optional component on)
+        run: |
+          helm template t . -f "$RUNNER_TEMP/secrets.yaml" \
+            --set css.enabled=true --set ocpi.enabled=true --set ocpiSim.enabled=true --set ocpiCpoSim.enabled=true \
+            --set monitoring.enabled=true --set monitoring.loki.enabled=true --set monitoring.alloy.enabled=true \
+            --set monitoring.grafana.adminPassword=PlaceholderGrafana1 \
+            --set ocpp.tls.enabled=true --set ocpp.tls.certSecret=t-ocpp-tls --set css.tls.enabled=true \
+            --set css.tls.certSecret=t-css-tls --set credentialRotation.enabled=true \
+            --set credentialRotation.database.admin.passwordSecret.name=pg \
+            --set credentialRotation.redis.admin.passwordSecret.name=redis > /dev/null
+
+      - name: Helm template (HTTPS gateway with trustProxy)
+        run: |
+          helm template t . -f "$RUNNER_TEMP/secrets.yaml" \
+            --set 'gatewayAPI.gateway.listeners[0].protocol=HTTPS' --set api.env.trustProxy=10.244.0.0/16 > /dev/null
+
+      - name: Refused values
+        run: |
+          fail=0
+          while IFS='|' read -r value message; do
+            if r=$(helm template t . -f "$RUNNER_TEMP/secrets.yaml" --set "$value" 2>&1); then
+              echo "NOT refused: $value"; fail=1
+            elif grep -qF "$message" <<< "$r"; then
+              echo "refused: $value"
+            else
+              echo "refused for another reason: $value: $(grep -m1 -i error <<< "$r")"; fail=1
+            fi
+          done << 'PROBES'
+          notifications.allowTestSink=true|notification test sink is for the local development stack only
+          notifications.testSinkUrl=http://x|notification test sink is for the local development stack only
+          api.env.notificationsAllowTestSink=true|notification test sink is for the local development stack only
+          ocpp.env.notificationsTestSinkUrl=http://x|notification test sink is for the local development stack only
+          worker.env.notificationsAllowTestSink=true|notification test sink is for the local development stack only
+          ocpi.env.notificationsTestSinkUrl=http://x|notification test sink is for the local development stack only
+          api.env.nodeEnv=development|api.env.nodeEnv must be production
+          monitoring.enabled=true|monitoring.grafana.adminPassword is required
+          ocpp.env.trustedProxyCidrs=10.0.0.0/8\,0.0.0.0/0|ocpp.env.trustedProxyCidrs must not trust every address
+          api.env.trustProxy=::/0|api.env.trustProxy must not trust every address
+          api.env.trustProxy=::ffff:0.0.0.0/96|api.env.trustProxy must not trust every address
+          ocpp.env.trustedProxyCidrs=10.0.0.0/8\,::/80|ocpp.env.trustedProxyCidrs must not trust every address
+          gatewayAPI.routes=null,api.env.corsOrigin=https://a.example\,*|api.env.corsOrigin must list explicit origins
+          monitoring.enabled=true,monitoring.grafana.adminPassword=admin|monitoring.grafana.adminPassword must not be admin
+          gatewayAPI.gateway.listeners[0].protocol=HTTPS|api.env.trustProxy is required
+          gatewayAPI.gateway.create=false,gatewayAPI.parentRefs[0].name=shared-gw|api.env.trustProxy is required
+          secrets.jwtSecret=too-short|secrets.jwtSecret must be at least 32 characters
+          secrets.settingsEncryptionKey=dev-encryption-key-32chars-long!|secrets.settingsEncryptionKey is a published example value
+          paymentTerminals.testBaseUrl=http://x|paymentTerminals.testBaseUrl is not supported
+          ocpp.tls.enabled=true|ocpp.tls.certSecret is required while ocpp.tls.enabled is true
+          api.env.paymentTerminalTestBaseUrl=http://x|api.env.paymentTerminalTestBaseUrl is not supported
+          worker.env.paymentTerminalTestBaseUrl=http://x|worker.env.paymentTerminalTestBaseUrl is not supported
+          appSettings.paymentTerminals.idtechApiKey=x|appSettings.paymentTerminals.idtechApiKey is not supported
+          storage.imgSrc=https://s3.example.com/path|storage.imgSrc: invalid origin
+          appSettings.s3.provider=s3-compatible,appSettings.s3.endpoint=http://169.254.169.254,appSettings.s3.allowedPrivateHosts={169.254.169.254}|unroutable or cloud metadata address
+          appSettings.s3.provider=s3-compatible,appSettings.s3.endpoint=http://s3.example.com|must use https on a public host
+          appSettings.s3.provider=r2,appSettings.s3.endpoint=https://s3.example.com|is not supported for r2
+          appSettings.s3.provider=r2,appSettings.s3.endpoint=https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com.evil.example|is not supported for r2
+          loadManagement.allowSimulatedEnergyAssets=yes|loadManagement.allowSimulatedEnergyAssets "yes" is not supported
+          PROBES
+          exit $fail
+
+      # helm template skips NOTES.txt, so a copy of the chart renders its warnings helper.
+      - name: Install notes warn about a gateway without HTTPS
+        run: |
+          probe="$RUNNER_TEMP/notes-probe"
+          mkdir -p "$probe"
+          cp -R . "$probe/chart"
+          rm -rf "$probe/chart/.git"
+          printf '%s\n' 'apiVersion: v1' 'kind: ConfigMap' 'metadata:' '  name: warnings' 'data:' \
+            '  text: {{ include "evtivity-csms.deploymentWarnings" . | quote }}' \
+            > "$probe/chart/templates/zz-warnings-check.yaml"
+          helm template t "$probe/chart" -f "$RUNNER_TEMP/secrets.yaml" -s templates/zz-warnings-check.yaml \
+            | grep -q 'WARNING: the Gateway has no HTTPS listener'
+
+      - name: Settings render tests and hook script tests
+        run: bash scripts/test-app-settings.sh && node --test test/*.test.mjs
