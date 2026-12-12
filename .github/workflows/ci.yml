@@ -31,6 +31,9 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+          cache: npm
+
+      - run: npm ci --no-audit --no-fund
 
       # Placeholder secrets: the chart refuses to render without them.
       - name: Set placeholder secrets
@@ -72,7 +75,12 @@ jobs:
             --set ocpp.tls.enabled=true --set ocpp.tls.certSecret=t-ocpp-tls --set css.tls.enabled=true \
             --set css.tls.certSecret=t-css-tls --set credentialRotation.enabled=true \
             --set credentialRotation.database.admin.passwordSecret.name=pg \
-            --set credentialRotation.redis.admin.passwordSecret.name=redis > /dev/null
+            --set credentialRotation.redis.admin.passwordSecret.name=redis > "$RUNNER_TEMP/all.yaml"
+
+      - name: Pod security and page header checks
+        run: |
+          node scripts/render-checks.mjs < "$RUNNER_TEMP/default.yaml"
+          node scripts/render-checks.mjs --expect-css < "$RUNNER_TEMP/all.yaml"
 
       - name: Helm template (HTTPS gateway with trustProxy)
         run: |
