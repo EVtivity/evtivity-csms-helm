@@ -9,6 +9,8 @@
 //   Pods:    every pod runs non-root with RuntimeDefault seccomp, and every
 //            container drops all capabilities, refuses privilege escalation and
 //            has a read-only root filesystem.
+//   Tokens:  every pod sets automountServiceAccountToken, true only with a chart
+//            ServiceAccount, and every chart ServiceAccount defaults it to false.
 //   Headers: the CSMS and portal nginx configs send the security headers in every
 //            location that serves the app, and allow fonts and styles from the own
 //            origin only.
@@ -106,6 +108,31 @@ const chartSecret = docs.find(
     }
   }
   check('every workload runs non-root with a read-only root filesystem', problems);
+}
+
+// Service account tokens: every pod states automountServiceAccountToken. Only a pod that
+// runs as a ServiceAccount of the chart (one with RBAC for the Kubernetes API) may mount
+// the token; every chart ServiceAccount turns the default off.
+{
+  const problems = [];
+  const chartAccounts = new Set(
+    docs.filter((d) => d.kind === 'ServiceAccount').map((d) => d.metadata?.name),
+  );
+  for (const d of docs) {
+    if (d.kind === 'ServiceAccount' && d.automountServiceAccountToken !== false) {
+      problems.push(`ServiceAccount/${d.metadata?.name} mounts its token by default`);
+    }
+  }
+  for (const [id, spec] of pods()) {
+    const mount = spec.automountServiceAccountToken;
+    if (mount === false) continue;
+    if (mount !== true) {
+      problems.push(`${id} without automountServiceAccountToken`);
+    } else if (!chartAccounts.has(spec.serviceAccountName)) {
+      problems.push(`${id} mounts the token of ${spec.serviceAccountName ?? 'default'}`);
+    }
+  }
+  check('only pods that call the Kubernetes API mount a service account token', problems);
 }
 
 /**

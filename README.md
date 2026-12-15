@@ -470,6 +470,8 @@ Grafana provisions Prometheus and Loki datasources with pre-built dashboards (sy
 
 Every workload runs as a non-root user with a read-only root filesystem, `RuntimeDefault` seccomp, no privilege escalation and all capabilities dropped, so the namespace can enforce the Pod Security `restricted` profile. Each pod gets an `emptyDir` on `/tmp` (and Grafana on `/var/log/grafana`). The node images run as UID 1000, the CSMS and portal (`nginx-unprivileged`) as 101, Grafana 472, Prometheus 65534, Loki 10001, Alloy 473.
 
+No pod mounts a Kubernetes service account token unless it calls the Kubernetes API. Every pod sets `automountServiceAccountToken: false`, except Alloy (pod discovery and log tailing), the credentials init and Redis ACL sync hooks and the credential rotation CronJob, which run as their own ServiceAccount with a Role or ClusterRole and opt in on their pod spec. The chart ServiceAccounts set `automountServiceAccountToken: false`. The chart CI check `scripts/render-checks.mjs` fails on a pod without the setting.
+
 ### Security Headers
 
 The CSMS and portal nginx ConfigMaps send `Content-Security-Policy` (with `frame-ancestors 'none'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin` and `Strict-Transport-Security` on every page response.

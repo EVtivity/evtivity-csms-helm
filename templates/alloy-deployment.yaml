@@ -20,6 +20,8 @@ spec:
       securityContext:
         {{- include "evtivity-csms.podSecurityContext" (dict "uid" 473) | nindent 8 }}
       serviceAccountName: {{ include "evtivity-csms.fullname" . }}-alloy
+      # Pod discovery and log tailing through the Kubernetes API.
+      automountServiceAccountToken: true
       containers:
         - name: alloy
           image: "{{ .Values.monitoring.alloy.image.repository }}:{{ .Values.monitoring.alloy.image.tag }}"

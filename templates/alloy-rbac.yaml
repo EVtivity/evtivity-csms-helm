@@ -5,6 +5,8 @@ metadata:
   name: {{ include "evtivity-csms.fullname" . }}-alloy
   labels:
     {{- include "evtivity-csms.componentLabels" (dict "context" . "component" "alloy") | nindent 4 }}
+# Pods opt in to the token on their own spec.
+automountServiceAccountToken: false
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

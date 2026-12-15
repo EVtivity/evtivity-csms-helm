@@ -20,6 +20,7 @@ spec:
       labels:
         {{- include "evtivity-csms.componentSelectorLabels" (dict "context" . "component" "grafana") | nindent 8 }}
     spec:
+      automountServiceAccountToken: false
       securityContext:
         {{- include "evtivity-csms.podSecurityContext" (dict "uid" 472) | nindent 8 }}
       containers:

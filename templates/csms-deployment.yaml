@@ -19,6 +19,7 @@ spec:
       labels:
         {{- include "evtivity-csms.componentSelectorLabels" (dict "context" . "component" "csms") | nindent 8 }}
     spec:
+      automountServiceAccountToken: false
       securityContext:
         {{- include "evtivity-csms.podSecurityContext" (dict "uid" 101) | nindent 8 }}
       {{- with .Values.image.pullSecrets }}

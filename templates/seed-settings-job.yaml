@@ -15,6 +15,7 @@ spec:
       labels:
         {{- include "evtivity-csms.componentSelectorLabels" (dict "context" . "component" "seed-settings") | nindent 8 }}
     spec:
+      automountServiceAccountToken: false
       securityContext:
         {{- include "evtivity-csms.podSecurityContext" (dict "uid" 1000) | nindent 8 }}
       {{- with .Values.image.pullSecrets }}
