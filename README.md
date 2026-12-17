@@ -464,7 +464,7 @@ monitoring:
 
 `monitoring.grafana.adminPassword` is required while monitoring is on: the chart stores it in the Secret `<release>-grafana` and refuses to render without it.
 
-Grafana provisions Prometheus and Loki datasources with pre-built dashboards (system metrics, business metrics, logs). Prometheus scrapes the API (`<release>-api:9091`) and the worker (`<release>-worker`, port `worker.env.metricsPort`, default 9092: BullMQ queue depth per queue and state). Both Services are ClusterIP; the worker Service exists only while monitoring is on.
+Grafana provisions Prometheus and Loki datasources with pre-built dashboards (system metrics, business metrics, logs). Prometheus scrapes the API (`<release>-api:9091`) and the worker (`<release>-worker`, port `worker.env.metricsPort`, default 9092: BullMQ queue depth per queue and state). Both Services are ClusterIP; the worker Service and the worker's `WORKER_METRICS_PORT` exist only while monitoring is on (the endpoint does not listen without it).
 
 ### Pod Security
 

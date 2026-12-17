@@ -713,5 +713,14 @@ if render "$TMP/update.json" --set appSettings.system.updateCheckEnabled=false; 
 else bad "updateCheck false: $(head -1 "$TMP/render.err")"; fi
 expect_fail "updateCheckEnabled" 'appSettings.system.updateCheckEnabled "yes" is not supported' --set-string appSettings.system.updateCheckEnabled=yes
 
+# WORKER_METRICS_PORT: the worker's queue depth endpoint listens only with a
+# port, so the ConfigMap sets it only while monitoring is enabled (PL-L4).
+if sim_cm_render --set monitoring.enabled=false; then
+  if grep -q 'WORKER_METRICS_PORT' "$TMP/simcm.yaml"; then bad "worker metrics port with monitoring off: rendered"; else ok; fi
+else bad "worker metrics port, monitoring off: $(head -1 "$TMP/simcm.err")"; fi
+if sim_cm_render --set monitoring.enabled=true --set monitoring.grafana.adminPassword=PlaceholderPassw0rd!; then
+  if grep -q 'WORKER_METRICS_PORT: "9092"' "$TMP/simcm.yaml"; then ok; else bad "worker metrics port with monitoring on: missing"; fi
+else bad "worker metrics port, monitoring on: $(head -1 "$TMP/simcm.err")"; fi
+
 echo "app settings render tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
