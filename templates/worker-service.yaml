@@ -1,0 +1,18 @@
+{{- if and .Values.worker.enabled .Values.monitoring.enabled }}
+{{- /* The worker's queue depth endpoint, for the chart's Prometheus only. Every replica reports the same Redis counts. */}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "evtivity-csms.fullname" . }}-worker
+  labels:
+    {{- include "evtivity-csms.componentLabels" (dict "context" . "component" "worker") | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ include "evtivity-csms.workerMetricsPort" . }}
+      targetPort: metrics
+      protocol: TCP
+      name: metrics
+  selector:
+    {{- include "evtivity-csms.componentSelectorLabels" (dict "context" . "component" "worker") | nindent 4 }}
+{{- end }}

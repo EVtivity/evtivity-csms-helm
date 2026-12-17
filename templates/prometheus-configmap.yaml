@@ -18,4 +18,13 @@ data:
               - "{{ include "evtivity-csms.fullname" . }}-api:9091"
         metrics_path: /metrics
         scrape_interval: {{ .Values.monitoring.prometheus.scrapeInterval }}
+      {{- if .Values.worker.enabled }}
+      # The worker's queue depth (BullMQ).
+      - job_name: "evtivity-worker"
+        static_configs:
+          - targets:
+              - "{{ include "evtivity-csms.fullname" . }}-worker:{{ include "evtivity-csms.workerMetricsPort" . }}"
+        metrics_path: /metrics
+        scrape_interval: {{ .Values.monitoring.prometheus.scrapeInterval }}
+      {{- end }}
 {{- end }}

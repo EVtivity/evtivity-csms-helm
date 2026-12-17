@@ -91,6 +91,10 @@ worker:
     # The run adds the host to pnc.ocsp.allowedPrivateHosts while it runs.
     # Empty: the OCSP tests (TC_C_50, TC_C_51, TC_C_52, TC_M_24) are skipped.
     octtOcspResponderUrl: ""
+    # Port of the worker's Prometheus endpoint (/metrics, BullMQ queue depth).
+    # With monitoring on, the <fullname>-worker Service exposes it to the chart's
+    # Prometheus inside the cluster only.
+    metricsPort: "9092"
   # A 0.5 vCPU worker ran at 72 to 94% CPU with 400 sessions charging
   # (2026-10-09 AWS benchmark). The CDK prod config runs it on 1 vCPU / 2 GB.
   resources:

@@ -50,6 +50,12 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+          {{- if .Values.monitoring.enabled }}
+          ports:
+            - name: metrics
+              containerPort: {{ include "evtivity-csms.workerMetricsPort" . }}
+              protocol: TCP
+          {{- end }}
           envFrom:
             - configMapRef:
                 name: {{ include "evtivity-csms.configMapName" . }}

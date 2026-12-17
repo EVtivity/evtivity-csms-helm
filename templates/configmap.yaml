@@ -196,6 +196,7 @@ data:
   {{- with (.Values.worker.env | default dict).octtOcspResponderUrl }}
   OCTT_OCSP_RESPONDER_URL: {{ . | quote }}
   {{- end }}
+  WORKER_METRICS_PORT: {{ include "evtivity-csms.workerMetricsPort" . | quote }}
   OCPI_PORT: {{ .Values.ocpi.port | quote }}
   OCPI_LOG_LEVEL: {{ .Values.ocpi.env.logLevel | quote }}
   {{- if .Values.ocpi.env.baseUrl }}

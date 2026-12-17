@@ -507,3 +507,11 @@ Where in the CSMS a moved appSettings path is set, for the install notes.
 {{- end -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+The port of the worker's Prometheus endpoint (queue depth). worker.env is
+missing after helm upgrade --reuse-values from an older chart.
+*/}}
+{{- define "evtivity-csms.workerMetricsPort" -}}
+{{- (.Values.worker.env | default dict).metricsPort | default "9092" | int -}}
+{{- end }}
