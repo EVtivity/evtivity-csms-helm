@@ -40,9 +40,10 @@ data:
         # The two files that let portal links open the mobile app (iOS Universal
         # Links, Android App Links), built by the API from
         # appSettings.mobile.app.iosAppIds and androidAppLinks. Exact matches:
-        # nothing else under /.well-known/ is forwarded.
+        # nothing else under /.well-known/ is forwarded, and each goes to its exact
+        # file path, never the raw client path.
         location = /.well-known/apple-app-site-association {
-            proxy_pass http://{{ include "evtivity-csms.fullname" $ }}-api:{{ $.Values.api.port }};
+            proxy_pass http://{{ include "evtivity-csms.fullname" $ }}-api:{{ $.Values.api.port }}/.well-known/apple-app-site-association;
             proxy_set_header Host $host;
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -50,7 +51,7 @@ data:
         }
 
         location = /.well-known/assetlinks.json {
-            proxy_pass http://{{ include "evtivity-csms.fullname" $ }}-api:{{ $.Values.api.port }};
+            proxy_pass http://{{ include "evtivity-csms.fullname" $ }}-api:{{ $.Values.api.port }}/.well-known/assetlinks.json;
             proxy_set_header Host $host;
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;

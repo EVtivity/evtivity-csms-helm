@@ -748,7 +748,8 @@ YAML
 expect_fail "androidAppLinks duplicate" 'lists "com.acme.charge" twice' -f "$TMP/links-dup.yaml"
 # The portal nginx forwards exactly the two association files to the API.
 if helm template t "$CHART" "${S[@]}" --show-only templates/portal-nginx-configmap.yaml > "$TMP/portal.yaml" 2> "$TMP/portal.err"; then
-  if [ "$(grep -c 'proxy_pass http://t-evtivity-csms-api:7102;' "$TMP/portal.yaml")" = 2 ] \
+  if grep -q 'proxy_pass http://t-evtivity-csms-api:7102/.well-known/apple-app-site-association;' "$TMP/portal.yaml" \
+    && grep -q 'proxy_pass http://t-evtivity-csms-api:7102/.well-known/assetlinks.json;' "$TMP/portal.yaml" \
     && grep -q 'location = /.well-known/apple-app-site-association {' "$TMP/portal.yaml" \
     && grep -q 'location = /.well-known/assetlinks.json {' "$TMP/portal.yaml"; then ok; else bad "portal nginx app link locations"; fi
 else bad "portal nginx render: $(head -1 "$TMP/portal.err")"; fi
