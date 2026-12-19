@@ -704,6 +704,20 @@ appSettings:
         - evtivity
       androidPackageNames:
         - com.evtivity.driver
+      # Portal links (the station QR code, the static charger link) open these
+      # app builds instead of the browser (iOS Universal Links, Android App
+      # Links). The API serves /.well-known/apple-app-site-association and
+      # /.well-known/assetlinks.json on the portal host from them. Print the
+      # values with `npm run app-links` in the mobile app repo. Empty keeps every
+      # portal link in the browser.
+      # iosAppIds: "<Apple team id>.<bundle id>", for example ABCDE12345.com.evtivity.driver.
+      iosAppIds: []
+      # androidAppLinks: one entry per package with the SHA-256 fingerprints of
+      # its signing certificates (the Play App Signing key, plus the upload key):
+      #   - packageName: com.evtivity.driver
+      #     sha256CertFingerprints:
+      #       - "AB:CD:..."
+      androidAppLinks: []
   s3:
     bucket: ""
     region: ""

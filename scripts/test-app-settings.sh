@@ -713,6 +713,46 @@ if render "$TMP/update.json" --set appSettings.system.updateCheckEnabled=false; 
 else bad "updateCheck false: $(head -1 "$TMP/render.err")"; fi
 expect_fail "updateCheckEnabled" 'appSettings.system.updateCheckEnabled "yes" is not supported' --set-string appSettings.system.updateCheckEnabled=yes
 
+# Mobile app links: the two lists render as JSON arrays (empty by default) and
+# a malformed entry fails the render.
+FP="$(printf 'AB:%.0s' $(seq 31))AB"
+if render "$TMP/links.json"; then
+  if r=$(expect_json "$TMP/links.json" '{"mobile.app.iosAppIds":[],"mobile.app.androidAppLinks":[]}'); then ok; else bad "app links default: $r"; fi
+else bad "app links default: $(head -1 "$TMP/render.err")"; fi
+cat > "$TMP/links.yaml" <<YAML
+appSettings:
+  mobile:
+    app:
+      iosAppIds: [ABCDE12345.com.acme.charge]
+      androidAppLinks:
+        - packageName: com.acme.charge
+          sha256CertFingerprints: ["$FP"]
+YAML
+if render "$TMP/links.json" -f "$TMP/links.yaml"; then
+  if r=$(expect_json "$TMP/links.json" "{\"mobile.app.iosAppIds\":[\"ABCDE12345.com.acme.charge\"],\"mobile.app.androidAppLinks\":[{\"packageName\":\"com.acme.charge\",\"sha256CertFingerprints\":[\"$FP\"]}]}"); then ok; else bad "app links set: $r"; fi
+else bad "app links set: $(head -1 "$TMP/render.err")"; fi
+expect_fail "iosAppIds entry" 'appSettings.mobile.app.iosAppIds entry "com.acme.charge" is not an iOS app id' --set 'appSettings.mobile.app.iosAppIds[0]=com.acme.charge'
+expect_fail "androidAppLinks package" 'appSettings.mobile.app.androidAppLinks packageName "acme" is not an Android application id' \
+  --set 'appSettings.mobile.app.androidAppLinks[0].packageName=acme' --set "appSettings.mobile.app.androidAppLinks[0].sha256CertFingerprints[0]=$FP"
+expect_fail "androidAppLinks no fingerprint" 'needs sha256CertFingerprints' --set 'appSettings.mobile.app.androidAppLinks[0].packageName=com.acme.charge'
+expect_fail "androidAppLinks bad fingerprint" 'is not a SHA-256 fingerprint' \
+  --set 'appSettings.mobile.app.androidAppLinks[0].packageName=com.acme.charge' --set 'appSettings.mobile.app.androidAppLinks[0].sha256CertFingerprints[0]=AB:CD'
+cat > "$TMP/links-dup.yaml" <<YAML
+appSettings:
+  mobile:
+    app:
+      androidAppLinks:
+        - { packageName: com.acme.charge, sha256CertFingerprints: ["$FP"] }
+        - { packageName: com.acme.charge, sha256CertFingerprints: ["$FP"] }
+YAML
+expect_fail "androidAppLinks duplicate" 'lists "com.acme.charge" twice' -f "$TMP/links-dup.yaml"
+# The portal nginx forwards exactly the two association files to the API.
+if helm template t "$CHART" "${S[@]}" --show-only templates/portal-nginx-configmap.yaml > "$TMP/portal.yaml" 2> "$TMP/portal.err"; then
+  if [ "$(grep -c 'proxy_pass http://t-evtivity-csms-api:7102;' "$TMP/portal.yaml")" = 2 ] \
+    && grep -q 'location = /.well-known/apple-app-site-association {' "$TMP/portal.yaml" \
+    && grep -q 'location = /.well-known/assetlinks.json {' "$TMP/portal.yaml"; then ok; else bad "portal nginx app link locations"; fi
+else bad "portal nginx render: $(head -1 "$TMP/portal.err")"; fi
+
 # WORKER_METRICS_PORT: the worker's queue depth endpoint listens only with a
 # port, so the ConfigMap sets it only while monitoring is enabled (PL-L4).
 if sim_cm_render --set monitoring.enabled=false; then

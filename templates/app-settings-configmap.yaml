@@ -208,6 +208,43 @@
 {{- fail (printf "appSettings.mobile.app.androidPackageNames entry %q is not an Android application id, for example com.evtivity.driver." (toString $package)) }}
 {{- end }}
 {{- end }}
+{{- /* Portal links that open the mobile app (iOS Universal Links, Android App
+  Links): the API serves the two association files from these lists. */}}
+{{- $mobileIosAppIds := $mobileApp.iosAppIds | default list }}
+{{- if not (kindIs "slice" $mobileIosAppIds) }}
+{{- fail "appSettings.mobile.app.iosAppIds must be a list of iOS app ids (Apple team id, a dot, the bundle id), for example [ABCDE12345.com.evtivity.driver]." }}
+{{- end }}
+{{- range $appId := $mobileIosAppIds }}
+{{- if not (regexMatch "^[A-Z0-9]{10}[.][A-Za-z0-9-]+([.][A-Za-z0-9-]+)+$" (toString $appId)) }}
+{{- fail (printf "appSettings.mobile.app.iosAppIds entry %q is not an iOS app id: the 10 character Apple team id, a dot and the bundle id, for example ABCDE12345.com.evtivity.driver." (toString $appId)) }}
+{{- end }}
+{{- end }}
+{{- $mobileAndroidAppLinks := $mobileApp.androidAppLinks | default list }}
+{{- if not (kindIs "slice" $mobileAndroidAppLinks) }}
+{{- fail "appSettings.mobile.app.androidAppLinks must be a list of { packageName, sha256CertFingerprints } entries." }}
+{{- end }}
+{{- $androidLinkPackages := list }}
+{{- range $link := $mobileAndroidAppLinks }}
+{{- if not (kindIs "map" $link) }}
+{{- fail "appSettings.mobile.app.androidAppLinks entries must be maps with packageName and sha256CertFingerprints." }}
+{{- end }}
+{{- if not (regexMatch "^[a-zA-Z][a-zA-Z0-9_]*([.][a-zA-Z][a-zA-Z0-9_]*)+$" (toString $link.packageName)) }}
+{{- fail (printf "appSettings.mobile.app.androidAppLinks packageName %q is not an Android application id, for example com.evtivity.driver." (toString $link.packageName)) }}
+{{- end }}
+{{- if has (toString $link.packageName) $androidLinkPackages }}
+{{- fail (printf "appSettings.mobile.app.androidAppLinks lists %q twice: one entry per package." (toString $link.packageName)) }}
+{{- end }}
+{{- $androidLinkPackages = append $androidLinkPackages (toString $link.packageName) }}
+{{- $prints := $link.sha256CertFingerprints | default list }}
+{{- if or (not (kindIs "slice" $prints)) (eq (len $prints) 0) }}
+{{- fail (printf "appSettings.mobile.app.androidAppLinks %q needs sha256CertFingerprints: a list with at least one signing certificate fingerprint." (toString $link.packageName)) }}
+{{- end }}
+{{- range $print := $prints }}
+{{- if not (regexMatch "^[0-9A-F]{2}(:[0-9A-F]{2}){31}$" (toString $print)) }}
+{{- fail (printf "appSettings.mobile.app.androidAppLinks fingerprint %q is not a SHA-256 fingerprint: 32 uppercase hex bytes separated by colons." (toString $print)) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- /* The Android attestation service account is a private key: the app settings
   Secret carries it (app-settings-secret.yaml), never this ConfigMap. With an
   existing sensitive Secret the chart renders no Secret, so the value would be lost. */}}
@@ -247,6 +284,8 @@ data:
       "mobile.attestation.android.packageName": {{ .Values.appSettings.mobile.attestation.androidPackageName | toJson }},
       "mobile.app.urlSchemes": {{ $mobileUrlSchemes | toJson }},
       "mobile.app.androidPackageNames": {{ $mobileAndroidPackages | toJson }},
+      "mobile.app.iosAppIds": {{ $mobileIosAppIds | toJson }},
+      "mobile.app.androidAppLinks": {{ $mobileAndroidAppLinks | toJson }},
       {{- range $key, $value := $storageSettings }}
       {{ $key | toJson }}: {{ $value | toJson }},
       {{- end }}

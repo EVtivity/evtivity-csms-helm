@@ -37,6 +37,26 @@ data:
             return 200 'window.__RUNTIME_CONFIG__={"apiUrl":"{{ $proto }}://{{ $apiHost }}"};';
         }
 
+        # The two files that let portal links open the mobile app (iOS Universal
+        # Links, Android App Links), built by the API from
+        # appSettings.mobile.app.iosAppIds and androidAppLinks. Exact matches:
+        # nothing else under /.well-known/ is forwarded.
+        location = /.well-known/apple-app-site-association {
+            proxy_pass http://{{ include "evtivity-csms.fullname" $ }}-api:{{ $.Values.api.port }};
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        location = /.well-known/assetlinks.json {
+            proxy_pass http://{{ include "evtivity-csms.fullname" $ }}-api:{{ $.Values.api.port }};
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
         # Content-hashed bundle files: cached for a year.
         location /assets/ {
             expires 1y;
