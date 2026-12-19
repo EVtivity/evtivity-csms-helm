@@ -676,9 +676,9 @@ expect_fail "s3.allowedPrivateHosts string" 'must be a list of host names' --set
 # storage.imgSrc: the origins go into the CSP img-src of both nginx ConfigMaps;
 # anything that is not scheme://host[:port] fails the render. Every location that
 # sets its own headers repeats them: the CSMS has four (the .mjs assets location
-# included), the portal three.
+# included), the portal five (the two mobile app link files included).
 for app in csms portal; do
-  want=3
+  want=5
   [ "$app" = csms ] && want=4
   if helm template t "$CHART" "${S[@]}" --show-only "templates/$app-nginx-configmap.yaml" \
     --set 'storage.imgSrc=https://s3.example.com  http://minio.internal:9000 https://*.example.net' > "$TMP/csp.yaml" 2> "$TMP/csp.err"; then
