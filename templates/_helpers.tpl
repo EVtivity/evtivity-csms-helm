@@ -811,7 +811,8 @@ hosts, tls, ocppHttpHosts, routes and gateway.listeners (test/domain.test.mjs re
   routes     gatewayAPI.routes with full host names, without the rules of services that are off.
              "section" names the listener a route attaches to, "name" its HTTPRoute when the host
              name does not give it, "redirect" the route that sends every request to HTTPS
-  hosts      the host of each service: api, csms, portal, ocpp, ocpi. The last route with it wins
+  hosts      the host of each service: api, csms, portal, ocpp, ocpi. That of the route with
+             the short name, else of the last route with the service
   pages      the hosts of csms and portal, one per rule
   apiHosts   where the pages of csms and portal reach the API: their own host when it serves /v1
   plainOcpp  the hosts where stations connect without TLS
@@ -854,6 +855,7 @@ Usage: {{ $gw := include "evtivity-csms.addresses" . | fromYaml }}
 
 {{- $routes := list -}}
 {{- $hosts := dict -}}
+{{- $named := dict -}}
 {{- $ocppRoutes := list -}}
 {{- $v1 := list -}}
 {{- $pages := list -}}
@@ -861,7 +863,9 @@ Usage: {{ $gw := include "evtivity-csms.addresses" . | fromYaml }}
 {{- $host := get $full (toString $route.host) | default $route.host -}}
 {{- $rules := list -}}
 {{- range $route.rules -}}
-{{- $_ := set $hosts .service $host -}}
+{{- /* The route with the short name of the service, else the last one with it. */ -}}
+{{- if eq (toString $route.host) .service -}}{{- $_ := set $named .service true -}}{{- $_ := set $hosts .service $host -}}{{- end -}}
+{{- if not (get $named .service) -}}{{- $_ := set $hosts .service $host -}}{{- end -}}
 {{- if and (eq .service "api") (eq (toString .path) "/v1") -}}{{- $v1 = append $v1 $host -}}{{- end -}}
 {{- if eq .service "ocpp" -}}{{- $ocppRoutes = append $ocppRoutes $host -}}{{- end -}}
 {{- if has .service (list "csms" "portal") -}}{{- $pages = append $pages $host -}}{{- end -}}

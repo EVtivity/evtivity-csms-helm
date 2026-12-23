@@ -22,16 +22,28 @@ domain_asked() {
   for name in $DOMAIN_VARIABLES; do [ -z "${!name:-}" ] || return 0; done
   return 1
 }
+# given <form> <variable...>: catches a typing mistake in what the operator set or typed.
+given() {
+  local form="$1" pattern is name
+  shift
+  case "$form" in
+    name) pattern='[a-z0-9]([a-z0-9.-]*[a-z0-9])?' is="the name of a Kubernetes object" ;;
+    ranges)
+      pattern='([0-9]{1,3}(\.[0-9]{1,3}){3}|[0-9A-Fa-f]*:[0-9A-Fa-f:]+)(/[0-9]{1,3})?'
+      pattern="$pattern(,$pattern)*" is="address ranges such as 10.244.0.0/16, separated by commas"
+      ;;
+  esac
+  for name in "$@"; do
+    [ -z "${!name:-}" ] || [[ "${!name}" =~ ^($pattern)$ ]] || stop "$name=${!name} must be $is."
+  done
+}
 valid_host() {
   [ "${#1}" -le 253 ] &&
-    printf '%s' "$1" | grep -Eq '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$' &&
-    ! printf '%s' "$1" | grep -Eq '\.[0-9]+$'
+    [[ "$1" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] &&
+    ! [[ "$1" =~ \.[0-9]+$ ]]
 }
 need_host() { # need_host <variable> <value>
   valid_host "$2" || stop "$1=$2 is not a host name. Example: charging.example.com, without https:// and without a path."
-}
-need_name() { # need_name <variable> <value>: the name of a Kubernetes object
-  printf '%s' "$2" | grep -Eq '^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$' || stop "$1=$2 is not the name of a Kubernetes object."
 }
 
 # --- What the installed release serves ---
@@ -73,6 +85,7 @@ read_domain_state() {
   COOKIES_NOW="$(stored_value '"cookieDomain":"\([^"]*\)"')"
   RANGE_NOW="$(stored_value '"trustProxy":"\([^"]*\)"')"
   OCPP_RANGE_NOW="$(stored_value '"trustedProxyCidrs":"\([^"]*\)"')"
+  [ "$RANGE_NOW" != "false" ] || RANGE_NOW="" # the API reads it as no proxy
 
   if [ -n "$routes" ]; then
     if [ "$short" = "true" ]; then
@@ -102,7 +115,12 @@ read_domain_state() {
   fi
 
   PLAIN_NOW="$(stored_value '"ocppHttpHosts":\[\([^]]*\)\]' | tr -d '"')"
-  if in_list ocpp "$PLAIN_NOW"; then PLAIN_NOW="$(printf ',%s,' "$PLAIN_NOW" | sed "s/,ocpp,/,$NOW_ocpp,/; s/^,//; s/,\$//")"; fi
+  hosts=""
+  for host in $(printf '%s' "$PLAIN_NOW" | tr ',' ' '); do
+    [ "$host" != "ocpp" ] || host="$NOW_ocpp"
+    hosts="$hosts${hosts:+,}$host"
+  done
+  PLAIN_NOW="$hosts"
   if [ -z "$CERT_NOW" ] || [ -n "$listeners" ]; then
     [ "$plain" = "false" ] || in_list "$NOW_ocpp" "$PLAIN_NOW" || PLAIN_NOW="$NOW_ocpp${PLAIN_NOW:+,}$PLAIN_NOW"
   fi
@@ -138,12 +156,14 @@ ask_certificate() {
     1)
       read -r -p "Name of the Secret [${RELEASE}-web-tls]: " answer
       TLS_SECRET="${answer:-${RELEASE}-web-tls}"
+      given name TLS_SECRET
       ;;
     2)
       read -r -p "Name of the issuer: " TLS_ISSUER
       [ -n "$TLS_ISSUER" ] || certificate_help "no issuer was named."
       read -r -p "Kind of the issuer, ClusterIssuer or Issuer [ClusterIssuer]: " answer
       TLS_ISSUER_KIND="${answer:-ClusterIssuer}"
+      given name TLS_ISSUER
       ;;
     *) stop "invalid choice: $choice" ;;
   esac
@@ -193,17 +213,18 @@ in_range() {
   done
   return 1
 }
-need_range() { # need_range <a,b: ranges>: addresses or ranges, never one that holds half the internet
-  local range bits
+need_range() { # need_range <a,b: ranges>: never one that holds a large part of the internet
+  local range bits least
   [ -n "$1" ] || stop "the address range of the pods is unknown. Set GATEWAY_POD_RANGE, for example 10.244.0.0/16."
   for range in $(printf '%s' "$1" | tr ',' ' '); do
-    bits="${range#*/}"
-    if printf '%s' "$range" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?$'; then
-      case "$range" in */*) [ "$bits" -ge 8 ] && [ "$bits" -le 32 ] && continue ;; *) continue ;; esac
-    elif printf '%s' "$range" | grep -Eiq '^[0-9a-f]{1,4}:[0-9a-f:]*(/[0-9]{1,3})?$'; then
-      case "$range" in */*) [ "$bits" -ge 16 ] && [ "$bits" -le 128 ] && continue ;; *) continue ;; esac
-    fi
-    stop "the address range $range is not valid or too wide. Everyone in it could forge the address of a client." \
+    least=8 bits="${range#*/}"
+    case "$range" in *:*) least=16 ;; esac
+    case "$range" in
+      ::*) ;;
+      */*) [ "$bits" -lt "$least" ] || continue ;;
+      *) continue ;;
+    esac
+    stop "the address range $range is too wide. Everyone in it could forge the address of a client." \
       "Set GATEWAY_POD_RANGE to the range of the pods, for example 10.244.0.0/16."
   done
 }
@@ -237,7 +258,7 @@ find_pod_range() {
   # Without an IPv4 address to compare nothing speaks against the range in use: check_https tells.
   case "$pods" in "" | *:*) [ -z "$RANGE_NOW" ] || return 0 ;; esac
   read_cluster kubectl get configmap kubeadm-config --namespace kube-system --ignore-not-found -o 'jsonpath={.data.ClusterConfiguration}'
-  candidate="$(printf '%s\n' "$FOUND" | sed -n 's/^ *podSubnet: *"\{0,1\}\([0-9a-fA-F.:/,]*\).*/\1/p')"
+  candidate="$(printf '%s\n' "$FOUND" | sed -n 's/^ *podSubnet: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p')"
   if [ -z "$candidate" ]; then
     read_cluster kubectl get nodes -o 'jsonpath={.items[0].status.nodeInfo.kubeletVersion}'
     case "$FOUND" in *"+k3s"*) candidate=10.42.0.0/16 ;; esac
@@ -255,6 +276,7 @@ find_pod_range() {
   echo "The address range of the pods of this cluster is needed: the API and the OCPP server believe the"
   echo "gateway only when they know it. A running pod has the address ${pods:-(unknown)}."
   read -r -p "Address range of the pods, for example 10.244.0.0/16: " POD_RANGE || true
+  given ranges POD_RANGE
   need_range "$POD_RANGE"
 }
 
@@ -264,6 +286,8 @@ find_pod_range() {
 resolve_domain() {
   local ask="$1" check="$2" service var now host all="" shared
   local web_hosts=()
+  given name TLS_SECRET TLS_ISSUER OCPP_CERT_SECRET
+  given ranges GATEWAY_POD_RANGE
   CERT_PENDING=false HOSTS_CHANGED=false OLD_OCPP="$NOW_ocpp"
   if [ -z "${DOMAIN:-}" ]; then
     DOMAIN="$DOMAIN_NOW"
@@ -308,7 +332,6 @@ resolve_domain() {
   fi
   if [ -n "${TLS_ISSUER:-}" ]; then
     TLS_ISSUER_KIND="${TLS_ISSUER_KIND:-ClusterIssuer}"
-    need_name TLS_ISSUER "$TLS_ISSUER"
     case "$TLS_ISSUER_KIND" in ClusterIssuer | Issuer) ;; *) stop "TLS_ISSUER_KIND=$TLS_ISSUER_KIND is not valid. Use ClusterIssuer or Issuer." ;; esac
     read_cluster kubectl get crd certificates.cert-manager.io --ignore-not-found -o name
     [ -n "$FOUND" ] || certificate_help "cert-manager is not installed in this cluster (https://cert-manager.io/docs/installation/)."
@@ -325,9 +348,8 @@ resolve_domain() {
 
   if [ -z "${TLS_ISSUER:-}" ] && [ -n "$WEB_CERT" ] && [ "$WEB_CERT" = "$CERT_NOW" ] && [ "$HOSTS_CHANGED" = "false" ]; then read_pending; fi
   if [ "$check" = "true" ] && [ -n "$WEB_CERT" ]; then
-    need_name TLS_SECRET "$WEB_CERT"
     web_hosts=("$HOST_csms" "$HOST_portal" "$HOST_api" "$HOST_ocpi")
-    if [ -n "$OCPP_CERT" ]; then need_name OCPP_CERT_SECRET "$OCPP_CERT"; check_certificate "$OCPP_CERT" "$HOST_ocpp"; else web_hosts+=("$HOST_ocpp"); fi
+    if [ -n "$OCPP_CERT" ]; then check_certificate "$OCPP_CERT" "$HOST_ocpp"; else web_hosts+=("$HOST_ocpp"); fi
     [ -n "${TLS_ISSUER:-}" ] || [ "$CERT_PENDING" = "true" ] || check_certificate "$WEB_CERT" "${web_hosts[@]}"
   fi
 
@@ -372,6 +394,11 @@ resolve_domain() {
     esac
   fi
 
+  if [ "$INSTALLED" = "true" ] && [ -n "$WEB_CERT" ]; then
+    case "$(stored_value '"imgSrc":"\([^"]*\)"')" in
+      *http://*) echo "WARNING: storage.imgSrc holds an http:// address. Browsers block its images on pages with HTTPS." ;;
+    esac
+  fi
   find_pod_range
   write_domain_values
 }

@@ -195,7 +195,7 @@ data:
   OCPI_LOG_LEVEL: {{ .Values.ocpi.env.logLevel | quote }}
   {{- if .Values.ocpi.env.baseUrl }}
   OCPI_BASE_URL: {{ .Values.ocpi.env.baseUrl | quote }}
-  {{- else if $gw.hosts.ocpi }}
+  {{- else if and .Values.ocpi.enabled $gw.hosts.ocpi }}
   OCPI_BASE_URL: {{ printf "%s://%s" $proto $gw.hosts.ocpi | quote }}
   {{- end }}
   OCPI_COUNTRY_CODE: {{ .Values.ocpi.env.countryCode | quote }}

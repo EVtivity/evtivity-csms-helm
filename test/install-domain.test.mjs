@@ -196,8 +196,9 @@ test('finds the range of the pods, or asks', () => {
   assert.equal(range({ STUB_DNS_POD: '172.20.4.4' }, asked), '172.20.0.0/16');
   assert.equal(range({ STUB_POD_SUBNET: '', STUB_DNS_POD: '' }, asked), '172.20.0.0/16');
   stops(install(ENTER, { ...OWN, STUB_DNS_POD: '172.20.4.4' }), /GATEWAY_POD_RANGE/);
+  stops(install(ENTER, { ...OWN, TLS_SECRET: 'my secret' }), /must be the name of a Kubernetes object/);
   for (const wide of ['0.0.0.0/0', '10.0.0.0/8,::/0', '0.0.0.0/1', '::ffff:0:0/96', 'everyone']) {
-    stops(install(ENTER, { ...OWN, GATEWAY_POD_RANGE: wide }), /not valid or too wide/);
+    stops(install(ENTER, { ...OWN, GATEWAY_POD_RANGE: wide }), /too wide|must be address ranges/);
   }
 });
 
@@ -340,6 +341,13 @@ test('keeps shared cookies only while the pages keep their hosts', () => {
   assert.equal(cookies(OWN, OLD), '');
   assert.equal(cookies({ ...OWN, COOKIE_DOMAIN: '.charging.example.com' }, OLD), '.charging.example.com');
   stops(install(ENTER, { ...OWN, COOKIE_DOMAIN: '.other.example.com' }), /does not contain csms\.charging\.example\.com/);
+});
+
+test('warns about images that a page with HTTPS cannot show', () => {
+  const stored = (imgSrc) => withValues({ ...JSON.parse(OLD.values), storage: { imgSrc } });
+  const out = (imgSrc) => done(install([], { ...KEEP, ...OWN }, stored(imgSrc))).stdout;
+  assert.match(out('https://s3.example.com http://minio.local:9000'), /WARNING: storage\.imgSrc holds an http/);
+  assert.doesNotMatch(out('https://s3.example.com'), /WARNING/);
 });
 
 test('refuses host names that collide', () => {

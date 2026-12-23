@@ -123,6 +123,11 @@ test('keeps listeners and routes written by hand', () => {
   assert.equal(runtime(docs, 'portal').apiUrl, 'https://api.example.com');
   // A host that is no name of a service stays as written.
   assert.equal(routes(render({}, chart, json('gatewayAPI.routes', [...PAGE_ROUTES, { host: 'intranet', rules: [{ path: '/', service: 'csms' }] }]))).at(-1), '- intranet />csms');
+  // A second address of the dashboard beside the routes that follow the domain is not its main one.
+  const short = ['csms', 'portal', 'api', 'ocpp', 'ocpi'].map((s) => ({ host: s, rules: [{ path: '/v1', service: 'api' }, { path: '/', service: s }].slice(['csms', 'portal'].includes(s) ? 0 : 1) }));
+  const second = render(HTTPS, chart, json('gatewayAPI.routes', [...short, { host: 'status.example.com', rules: [{ path: '/', service: 'csms' }] }]));
+  assert.equal(config(second).CSMS_URL, 'https://csms.charging.example.com');
+  assert.equal(runtime(second, 'csms').apiUrl, 'https://csms.charging.example.com');
   const parents = render(HTTPS, chart, json('gatewayAPI.routes', [{ ...PAGE_ROUTES[0], parentRefs: [{ name: 'other', namespace: 'infra' }] }]));
   assert.deepEqual(ofKind(parents, 'HTTPRoute')[0].spec.parentRefs, [{ name: 'other', namespace: 'infra' }]);
 });
