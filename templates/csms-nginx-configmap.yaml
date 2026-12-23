@@ -20,29 +20,15 @@ data:
             add_header Content-Type text/plain;
         }
 
-        {{- $apiHost := "" }}
-        {{- $portalHost := "" }}
-        {{- $csmsHost := "" }}
-        {{- $ocppHost := "" }}
-        {{- range $route := .Values.gatewayAPI.routes }}
-          {{- range $route.rules }}
-            {{- if eq .service "api" }}{{ $apiHost = $route.host }}{{ end }}
-            {{- if eq .service "portal" }}{{ $portalHost = $route.host }}{{ end }}
-            {{- if eq .service "csms" }}{{ $csmsHost = $route.host }}{{ end }}
-            {{- if eq .service "ocpp" }}{{ $ocppHost = $route.host }}{{ end }}
-          {{- end }}
-        {{- end }}
-        {{- $proto := "http" }}
-        {{- range .Values.gatewayAPI.gateway.listeners }}
-          {{- if or (eq .protocol "HTTPS") (eq .protocol "TLS") }}{{ $proto = "https" }}{{ end }}
-        {{- end }}
+        {{- $gw := include "evtivity-csms.addresses" . | fromYaml }}
+        {{- $proto := $gw.scheme }}
         {{- $wsProto := "ws" }}
         {{- if eq $proto "https" }}{{ $wsProto = "wss" }}{{ end }}
         location = /runtime-config.js {
             default_type application/javascript;
             add_header Cache-Control "no-store" always;
             {{- include "evtivity-csms.nginxSecurityHeaders" (dict "app" "csms" "context" $) | nindent 12 }}
-            return 200 'window.__RUNTIME_CONFIG__={"apiUrl":"{{ $proto }}://{{ $apiHost }}","portalUrl":"{{ $proto }}://{{ $portalHost }}","csmsUrl":"{{ $proto }}://{{ $csmsHost }}","ocppUrl":"{{ $wsProto }}://{{ $ocppHost }}"};';
+            return 200 'window.__RUNTIME_CONFIG__={"apiUrl":"{{ $proto }}://{{ $gw.apiHosts.csms }}","portalUrl":"{{ $proto }}://{{ $gw.hosts.portal }}","csmsUrl":"{{ $proto }}://{{ $gw.hosts.csms }}","ocppUrl":"{{ $wsProto }}://{{ $gw.hosts.ocpp }}"};';
         }
 
         # Content-hashed bundle files: cached for a year.

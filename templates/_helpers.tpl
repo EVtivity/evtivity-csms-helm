@@ -493,13 +493,19 @@ the gateway. Empty when none applies. The chart render checks render it.
 */}}
 {{- define "evtivity-csms.deploymentWarnings" -}}
 {{- if and .Values.gatewayAPI.enabled .Values.gatewayAPI.gateway.create }}
-{{- $https := false }}
-{{- range .Values.gatewayAPI.gateway.listeners }}{{ if eq .protocol "HTTPS" }}{{ $https = true }}{{ end }}{{ end }}
-{{- if not $https }}
+{{- $gw := include "evtivity-csms.addresses" . | fromYaml }}
+{{- if ne $gw.scheme "https" }}
 
 WARNING: the Gateway has no HTTPS listener. Sign-in cookies, passwords and station
-Basic Auth credentials travel unencrypted. Add an HTTPS listener with a certificate
-(gatewayAPI.gateway.listeners) before you use this install outside a test network.
+Basic Auth credentials travel unencrypted. Set your domain and a certificate
+(gatewayAPI.domain, gatewayAPI.tls.secretName) before you use this install outside a
+test network.
+{{- else if and .Values.ocpp.enabled $gw.plainOcpp }}
+
+WARNING: stations may connect without TLS to ws://{{ join " and ws://" $gw.plainOcpp }}.
+The password of such a station travels readable. Use wss:// where a station can, and
+turn it off when no station needs it (gatewayAPI.ocppHttpHosts, or the HTTP listener
+of your own list).
 {{- end }}
 {{- end }}
 
@@ -789,10 +795,131 @@ chart, else those of gatewayAPI.parentRefs, and every one a route names itself.
 {{- else -}}
 {{- $refs = concat $refs (.Values.gatewayAPI.parentRefs | default list) -}}
 {{- end -}}
-{{- range .Values.gatewayAPI.routes }}{{ $refs = concat $refs (.parentRefs | default list) }}{{ end -}}
+{{- range (include "evtivity-csms.addresses" . | fromYaml).routes }}{{ $refs = concat $refs (.parentRefs | default list) }}{{ end -}}
 {{- $gateways := list -}}
 {{- range $refs -}}
 {{- $gateways = append $gateways (dict "name" .name "namespace" (.namespace | default $.Release.Namespace)) -}}
 {{- end -}}
 {{- toYaml (dict "gateways" ($gateways | uniq)) -}}
+{{- end }}
+
+{{/*
+Every host name and listener of the gateway, as YAML. The only place that reads gatewayAPI.domain,
+hosts, tls, ocppHttpHosts, routes and gateway.listeners (test/domain.test.mjs refuses another one):
+  scheme     https when a listener serves TLS, else http
+  listeners  gatewayAPI.gateway.listeners, or derived: HTTP on 80, and HTTPS on 443 with tls.secretName
+  routes     gatewayAPI.routes with full host names, without the rules of services that are off.
+             "section" names the listener a route attaches to, "name" its HTTPRoute when the host
+             name does not give it, "redirect" the route that sends every request to HTTPS
+  hosts      the host of each service: api, csms, portal, ocpp, ocpi. The last route with it wins
+  pages      the hosts of csms and portal, one per rule
+  apiHosts   where the pages of csms and portal reach the API: their own host when it serves /v1
+  plainOcpp  the hosts where stations connect without TLS
+Values carried over by --reuse-values lack the newer keys, so each is read with a default.
+Usage: {{ $gw := include "evtivity-csms.addresses" . | fromYaml }}
+*/}}
+{{- define "evtivity-csms.addresses" -}}
+{{- $v := .Values.gatewayAPI -}}
+{{- $names := list "csms" "portal" "api" "ocpp" "ocpi" -}}
+{{- $domain := $v.domain | default "evtivity.local" | toString | lower -}}
+{{- $tls := $v.tls | default dict -}}
+{{- $secret := $tls.secretName | default "" -}}
+{{- $ocppSecret := $tls.ocppSecretName | default "" -}}
+{{- $listeners := $v.gateway.listeners | default list -}}
+{{- $own := $v.hosts | default dict -}}
+{{- range $key, $_ := $own -}}
+{{- if not (has $key $names) -}}
+{{- fail (printf "gatewayAPI.hosts.%s is not supported. Use csms, portal, api, ocpp or ocpi." $key) -}}
+{{- end -}}
+{{- end -}}
+{{- range $host := concat (list $domain) (values $own) -}}
+{{- if and $host (not (regexMatch "^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?$" (toString $host))) -}}
+{{- fail (printf "gatewayAPI.domain and gatewayAPI.hosts take a host name such as charging.example.com, got %q" (toString $host)) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $ocppSecret (not $secret) -}}
+{{- fail "gatewayAPI.tls.ocppSecretName needs gatewayAPI.tls.secretName, the certificate of the other hosts" -}}
+{{- end -}}
+{{- if and $secret (not $v.gateway.create) -}}
+{{- fail "gatewayAPI.tls.secretName needs gatewayAPI.gateway.create: the listeners of your own Gateway decide which certificate it presents" -}}
+{{- end -}}
+{{- if and $secret $listeners -}}
+{{- fail "gatewayAPI.tls.secretName and gatewayAPI.gateway.listeners exclude each other: remove the listeners, and the chart makes them" -}}
+{{- end -}}
+
+{{- $full := dict -}}
+{{- range $names -}}
+{{- $_ := set $full . (get $own . | default (printf "%s.%s" . $domain)) -}}
+{{- end -}}
+
+{{- $routes := list -}}
+{{- $hosts := dict -}}
+{{- $ocppRoutes := list -}}
+{{- $v1 := list -}}
+{{- $pages := list -}}
+{{- range $route := $v.routes -}}
+{{- $host := get $full (toString $route.host) | default $route.host -}}
+{{- $rules := list -}}
+{{- range $route.rules -}}
+{{- $_ := set $hosts .service $host -}}
+{{- if and (eq .service "api") (eq (toString .path) "/v1") -}}{{- $v1 = append $v1 $host -}}{{- end -}}
+{{- if eq .service "ocpp" -}}{{- $ocppRoutes = append $ocppRoutes $host -}}{{- end -}}
+{{- if has .service (list "csms" "portal") -}}{{- $pages = append $pages $host -}}{{- end -}}
+{{- $component := get $.Values .service | default dict -}}
+{{- if or (not (has .service $names)) $component.enabled -}}{{- $rules = append $rules . -}}{{- end -}}
+{{- end -}}
+{{- if or $rules (not $route.rules) -}}
+{{- $section := "" -}}
+{{- if and $secret (not $route.parentRefs) -}}
+{{- $section = ternary "https-ocpp" "https" (and (ne $ocppSecret "") (eq $host $full.ocpp)) -}}
+{{- end -}}
+{{- $routes = append $routes (merge (dict "host" $host "rules" $rules "section" $section) $route) -}}
+{{- end -}}
+{{- end -}}
+
+{{- $plain := list -}}
+{{- range $v.ocppHttpHosts -}}
+{{- $plain = append $plain (get $full (toString .) | default .) -}}
+{{- end -}}
+{{- /* Over HTTP the OCPP route itself answers its host already. */ -}}
+{{- $extra := $plain | uniq -}}
+{{- if not $secret -}}{{- range $ocppRoutes -}}{{- $extra = without $extra . -}}{{- end -}}{{- end -}}
+{{- if and $extra .Values.ocpp.enabled -}}
+{{- $routes = append $routes (dict "name" "ocpp-http" "hosts" $extra "rules" (list (dict "path" "/" "service" "ocpp")) "section" (ternary "http" "" (ne $secret ""))) -}}
+{{- end -}}
+{{- if $secret -}}
+{{- $routes = append $routes (dict "name" "https-redirect" "redirect" true "section" "http") -}}
+{{- end -}}
+
+{{- if not $listeners -}}
+{{- $http := dict "name" "http" "port" 80 "protocol" "HTTP" -}}
+{{- /* Without a host name a listener serves every host of the routes. */ -}}
+{{- $outside := false -}}
+{{- range concat (values $own) $plain -}}
+{{- if and . (not (hasSuffix (printf ".%s" $domain) (toString .))) -}}{{- $outside = true -}}{{- end -}}
+{{- end -}}
+{{- if not (or $secret $outside) -}}{{- $_ := set $http "hostname" (printf "*.%s" $domain) -}}{{- end -}}
+{{- $listeners = list $http -}}
+{{- if $secret -}}
+{{- $listeners = append $listeners (dict "name" "https" "port" 443 "protocol" "HTTPS" "tls" (dict "certificateRefs" (list (dict "name" $secret)))) -}}
+{{- end -}}
+{{- if $ocppSecret -}}
+{{- $listeners = append $listeners (dict "name" "https-ocpp" "hostname" $full.ocpp "port" 443 "protocol" "HTTPS" "tls" (dict "certificateRefs" (list (dict "name" $ocppSecret)))) -}}
+{{- end -}}
+{{- end -}}
+{{- $scheme := "http" -}}
+{{- $http := false -}}
+{{- range $listeners -}}
+{{- if has .protocol (list "HTTPS" "TLS") -}}{{- $scheme = "https" -}}{{- end -}}
+{{- if eq (toString .protocol) "HTTP" -}}{{- $http = true -}}{{- end -}}
+{{- end -}}
+{{- /* Listeners of the user, HTTP included, and a Gateway of their own serve every route. */ -}}
+{{- if and (not $secret) (or $http (not $v.gateway.create)) -}}{{- $plain = concat $ocppRoutes $plain -}}{{- end -}}
+
+{{- $apiHosts := dict -}}
+{{- range list "csms" "portal" -}}
+{{- $page := get $hosts . -}}
+{{- $_ := set $apiHosts . (ternary $page (get $hosts "api") (has $page $v1)) -}}
+{{- end -}}
+{{- dict "scheme" $scheme "listeners" $listeners "routes" $routes "hosts" $hosts "pages" $pages "apiHosts" $apiHosts "plainOcpp" ($plain | uniq) | toYaml -}}
 {{- end }}

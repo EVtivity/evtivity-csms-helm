@@ -1,43 +1,34 @@
 EVtivity CSMS has been deployed.
 
+{{- $gw := include "evtivity-csms.addresses" . | fromYaml }}
+
 {{- if .Values.gatewayAPI.enabled }}
 
 {{- if .Values.gatewayAPI.gateway.create }}
 Gateway "{{ include "evtivity-csms.fullname" . }}" created with class "{{ .Values.gatewayAPI.gateway.gatewayClassName }}".
 {{- end }}
 
-HTTPRoutes:
-{{- range .Values.gatewayAPI.routes }}
-  - {{ .host }}
-{{- end }}
+Addresses (point their DNS records to the address of the gateway):
+{{- range $gw.routes }}{{ if .host }}
+  - {{ $gw.scheme }}://{{ .host }}
+{{- end }}{{ end }}
 {{- end }}
 
 {{- if .Values.ocpp.enabled }}
-{{- $ocppHost := "" }}
-{{- $plain := false }}
-{{- $secure := false }}
+{{- $plain := list }}
+{{- $secure := "" }}
 {{- if .Values.gatewayAPI.enabled }}
-{{- range $route := .Values.gatewayAPI.routes }}
-{{- range $route.rules }}{{ if eq .service "ocpp" }}{{ $ocppHost = $route.host }}{{ end }}{{ end }}
-{{- end }}
-{{- if .Values.gatewayAPI.gateway.create }}
-{{- range .Values.gatewayAPI.gateway.listeners }}
-{{- if eq .protocol "HTTP" }}{{ $plain = true }}{{ end }}
-{{- if eq .protocol "HTTPS" }}{{ $secure = true }}{{ end }}
-{{- end }}
-{{- else }}
+{{- $plain = $gw.plainOcpp }}
 {{- /* An existing Gateway: its own listeners decide which of the two answer. */}}
-{{- $plain = true }}
-{{- $secure = true }}
-{{- end }}
+{{- if or (eq $gw.scheme "https") (not .Values.gatewayAPI.gateway.create) }}{{ $secure = $gw.hosts.ocpp }}{{ end }}
 {{- end }}
 
 Charging station connections:
-{{- if and $ocppHost $plain }}
-  Security profiles 0 and 1: ws://{{ $ocppHost }}/<stationId>
+{{- range $plain }}
+  Security profiles 0 and 1: ws://{{ . }}/<stationId> (no TLS: the password travels readable)
 {{- end }}
-{{- if and $ocppHost $secure }}
-  Security profile 2:        wss://{{ $ocppHost }}/<stationId> (needs ocpp.env.trustedProxyCidrs)
+{{- if $secure }}
+  Security profile 2:        wss://{{ $secure }}/<stationId> (recommended{{ if not .Values.ocpp.env.trustedProxyCidrs }}, needs ocpp.env.trustedProxyCidrs{{ end }})
 {{- end }}
 {{- if .Values.ocpp.tls.enabled }}
   Security profile 3:        wss://<address of Service {{ include "evtivity-csms.fullname" . }}-ocpp-tls>:{{ .Values.ocpp.tls.port }}/<stationId>

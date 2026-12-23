@@ -70,24 +70,15 @@ data:
   {{- fail (printf "%s.env.simProviderTestBaseUrl is not supported: the SIM provider mock is for the local development stack only. Remove it from your values." $component) }}
   {{- end }}
   {{- end }}
-  {{- $proto := "http" }}
-  {{- range .Values.gatewayAPI.gateway.listeners }}
-    {{- if or (eq .protocol "HTTPS") (eq .protocol "TLS") }}{{ $proto = "https" }}{{ end }}
-  {{- end }}
+  {{- $gw := include "evtivity-csms.addresses" . | fromYaml }}
+  {{- $proto := $gw.scheme }}
   {{- $corsOrigins := list }}
-  {{- $portalHost := "" }}
-  {{- $csmsHost := "" }}
-  {{- $ocppHost := "" }}
-  {{- range $route := .Values.gatewayAPI.routes }}
-    {{- range $route.rules }}
-      {{- if has .service (list "csms" "portal") }}
-        {{- $corsOrigins = append $corsOrigins (printf "%s://%s" $proto $route.host) }}
-      {{- end }}
-      {{- if eq .service "portal" }}{{ $portalHost = $route.host }}{{ end }}
-      {{- if eq .service "csms" }}{{ $csmsHost = $route.host }}{{ end }}
-      {{- if eq .service "ocpp" }}{{ $ocppHost = $route.host }}{{ end }}
-    {{- end }}
+  {{- range $gw.pages }}
+    {{- $corsOrigins = append $corsOrigins (printf "%s://%s" $proto .) }}
   {{- end }}
+  {{- $portalHost := $gw.hosts.portal | default "" }}
+  {{- $csmsHost := $gw.hosts.csms | default "" }}
+  {{- $ocppHost := $gw.hosts.ocpp | default "" }}
   {{- if $corsOrigins }}
   CORS_ORIGIN: {{ join "," $corsOrigins | quote }}
   {{- else if .Values.api.env.corsOrigin }}
@@ -204,6 +195,8 @@ data:
   OCPI_LOG_LEVEL: {{ .Values.ocpi.env.logLevel | quote }}
   {{- if .Values.ocpi.env.baseUrl }}
   OCPI_BASE_URL: {{ .Values.ocpi.env.baseUrl | quote }}
+  {{- else if $gw.hosts.ocpi }}
+  OCPI_BASE_URL: {{ printf "%s://%s" $proto $gw.hosts.ocpi | quote }}
   {{- end }}
   OCPI_COUNTRY_CODE: {{ .Values.ocpi.env.countryCode | quote }}
   OCPI_PARTY_ID: {{ .Values.ocpi.env.partyId | quote }}

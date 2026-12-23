@@ -2,23 +2,15 @@
 // istio.mesh=ambient and the NetworkPolicies of networkPolicy.enabled, both from the helper
 // evtivity-csms.connections.
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { parseAllDocuments } from 'yaml';
+import { chart, ofKind, refused, render, template } from './render.mjs';
 
-const chart = new URL('..', import.meta.url).pathname;
-const key = 'placeholderplaceholderplaceholder12';
-const SECRETS = {
-  'secrets.databaseUrl': 'postgres://u:p@db:5432/evtivity',
-  'secrets.jwtSecret': key,
-  'secrets.settingsEncryptionKey': key,
-  'initialAdmin.password': 'PlaceholderPassw0rd!',
-  ...Object.fromEntries(['api', 'ocpp', 'ocpi', 'worker', 'css'].map((s) => [`secrets.redisUrls.${s}`, `redis://${s}:p@r:6379`])),
-};
 const BUNDLED = { 'dependencies.postgresHost': 't-postgresql', 'dependencies.redisHost': 't-redis-master' };
 const EVERYTHING = {
   ...BUNDLED,
@@ -46,22 +38,6 @@ const MESH = { 'istio.enabled': true, 'istio.mesh': 'ambient' };
 const POLICIES = { 'networkPolicy.enabled': true };
 const GATEWAY = 'gateway';
 
-function template(values, dir = chart, flags = []) {
-  const args = ['template', 't', dir, '--namespace', 'ns', ...flags];
-  for (const [k, v] of Object.entries({ fullnameOverride: 't', ...SECRETS, ...values })) args.push('--set', `${k}=${v}`);
-  return spawnSync('helm', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-}
-function render(values) {
-  const run = template(values);
-  assert.equal(run.status, 0, run.stderr);
-  return parseAllDocuments(run.stdout).map((d) => d.toJS()).filter((d) => d != null);
-}
-const refused = (values, message) => {
-  const run = template(values);
-  assert.notEqual(run.status, 0, JSON.stringify(values));
-  assert.match(run.stderr, message);
-};
-const ofKind = (docs, kind) => docs.filter((d) => d.kind === kind);
 /** The component a label selector picks: ours by name, the bundled databases by their release. */
 function component(labels) {
   assert.deepEqual(Object.keys(labels).sort(), ['app.kubernetes.io/instance', 'app.kubernetes.io/name']);

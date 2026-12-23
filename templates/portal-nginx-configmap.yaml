@@ -20,21 +20,12 @@ data:
             add_header Content-Type text/plain;
         }
 
-        {{- $apiHost := "" }}
-        {{- range $route := .Values.gatewayAPI.routes }}
-          {{- range $route.rules }}
-            {{- if eq .service "api" }}{{ $apiHost = $route.host }}{{ end }}
-          {{- end }}
-        {{- end }}
-        {{- $proto := "http" }}
-        {{- range .Values.gatewayAPI.gateway.listeners }}
-          {{- if or (eq .protocol "HTTPS") (eq .protocol "TLS") }}{{ $proto = "https" }}{{ end }}
-        {{- end }}
+        {{- $gw := include "evtivity-csms.addresses" . | fromYaml }}
         location = /runtime-config.js {
             default_type application/javascript;
             add_header Cache-Control "no-store" always;
             {{- include "evtivity-csms.nginxSecurityHeaders" (dict "app" "portal" "context" $) | nindent 12 }}
-            return 200 'window.__RUNTIME_CONFIG__={"apiUrl":"{{ $proto }}://{{ $apiHost }}"};';
+            return 200 'window.__RUNTIME_CONFIG__={"apiUrl":"{{ $gw.scheme }}://{{ $gw.apiHosts.portal }}"};';
         }
 
         # The two files that let portal links open the mobile app (iOS Universal

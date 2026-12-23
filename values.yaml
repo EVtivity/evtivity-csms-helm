@@ -435,39 +435,60 @@ migrate:
 # Requires a Gateway API implementation (Envoy Gateway, Istio, etc).
 gatewayAPI:
   enabled: true
+  # The addresses are csms., portal., api., ocpp. and ocpi.<domain>. scripts/install.sh asks for it.
+  domain: evtivity.local
+  # A full host name in place of one of them, for example csms: cockpit.example.com
+  hosts: {}
+  tls:
+    # Name of the TLS Secret (tls.crt, tls.key) in the namespace of the release. Set: the gateway
+    # serves HTTPS on 443, and port 80 only redirects. Needs api.env.trustProxy and
+    # ocpp.env.trustedProxyCidrs. Empty: HTTP, for a test install.
+    secretName: ""
+    # Another certificate for the OCPP host. Stations reject a wildcard certificate by default.
+    ocppSecretName: ""
+  # Host names where stations may connect without TLS (ws://) while the gateway serves HTTPS, for
+  # example [ocpp] for ocpp.<domain>. The password of such a station travels readable.
+  ocppHttpHosts: []
   # Create a Gateway resource. Set to false to reference an existing Gateway.
   gateway:
     create: true
     gatewayClassName: istio
     annotations: {}
-    listeners:
-      - name: http
-        hostname: "*.evtivity.local"
-        port: 80
-        protocol: HTTP
+    # Empty: made from the domain and the certificate above. A list of your own replaces them, and
+    # excludes tls.secretName.
+    listeners: []
   # Reference to the parent Gateway. Required when gateway.create is false.
   # When gateway.create is true and this is empty, auto-references the created Gateway.
   parentRefs: []
-  # HTTPRoute definitions. One HTTPRoute per entry.
+  # HTTPRoute definitions. One HTTPRoute per entry. A host csms, portal, api, ocpp or ocpi becomes its
+  # full name from hosts or domain, every other host stays as written. The API answers under the hosts
+  # of the dashboard and the portal too (/v1), so their cookies stay on one host. The dashboard shows
+  # its own address for bus depot systems, so /vdv463 is there as well.
   annotations: {}
   routes:
-    - host: csms.evtivity.local
+    - host: csms
       rules:
+        - path: /v1
+          service: api
+        - path: /vdv463
+          service: api
         - path: /
           service: csms
-    - host: ocpp.evtivity.local
+    - host: ocpp
       rules:
         - path: /
           service: ocpp
-    - host: portal.evtivity.local
+    - host: portal
       rules:
+        - path: /v1
+          service: api
         - path: /
           service: portal
-    - host: api.evtivity.local
+    - host: api
       rules:
         - path: /
           service: api
-    - host: ocpi.evtivity.local
+    - host: ocpi
       rules:
         - path: /
           service: ocpi

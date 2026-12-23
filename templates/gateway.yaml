@@ -12,7 +12,7 @@ metadata:
 spec:
   gatewayClassName: {{ .Values.gatewayAPI.gateway.gatewayClassName }}
   listeners:
-    {{- range .Values.gatewayAPI.gateway.listeners }}
+    {{- range (include "evtivity-csms.addresses" . | fromYaml).listeners }}
     - name: {{ .name }}
       {{- if .hostname }}
       hostname: {{ .hostname | quote }}

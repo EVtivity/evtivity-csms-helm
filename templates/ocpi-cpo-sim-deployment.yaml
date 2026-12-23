@@ -57,7 +57,9 @@ spec:
             - name: OCPI_SIM_BASE_URL
               value: "http://{{ include "evtivity-csms.fullname" . }}-ocpi-cpo-sim:{{ .Values.ocpiCpoSim.port }}"
             {{- end }}
-            {{- /* The simulator calls only its configured target: the OCPI URL the CSMS advertises. */}}
+            # The simulator calls only this address, whatever public one the OCPI server names.
+            - name: OCPI_SIM_TARGET_ORIGIN
+              value: "http://{{ include "evtivity-csms.fullname" . }}-ocpi:{{ .Values.ocpi.port }}"
             {{- if .Values.ocpi.env.baseUrl }}
             - name: OCPI_TARGET_URL
               value: {{ .Values.ocpi.env.baseUrl | quote }}
