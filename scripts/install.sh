@@ -607,6 +607,11 @@ if [ "$MESH" = "ambient" ] || [ "$NETWORK_POLICY" = "true" ]; then
   REDIS_RULE_ARGS+=(--set networkPolicy.enabled=false)
 fi
 
+if [ "$INSTALLED" = "true" ] && [ "$MESH" != "$MESH_BEFORE" ] && [ "$INSTALL_POSTGRES$INSTALL_REDIS" != "nn" ]; then
+  echo "The bundled databases restart now, once. The dashboard, the portal and the API show errors for about a"
+  echo "minute. Sessions that run keep charging."
+fi
+
 # --- Install PostgreSQL ---
 # The Bitnami default allows 192 MB of memory: Kubernetes kills PostgreSQL there during a conformance
 # run. The preset small allows 768 MB.

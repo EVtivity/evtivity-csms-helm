@@ -530,7 +530,7 @@ helm upgrade evtivity . -n evtivity --reset-then-reuse-values \
   --set istio.mesh=none --set istio.peerAuthentication.mode=STRICT
 ```
 
-The restart of the databases interrupts the service for about a minute. The two steps themselves roll the pods like any upgrade.
+Choose a quiet time to turn it on. The bundled PostgreSQL and Redis restart once, because a pod joins the mesh for good only with a new label. For about a minute (40 seconds in our test) the dashboard, the driver portal and the API show errors, and a station cannot check an RFID card. Sessions that run keep charging. The two steps themselves roll the pods like any upgrade: stations reconnect once in step 1. Turning it off needs no restart of the databases with the commands above. An external PostgreSQL and Redis are not touched.
 
 The databases may stay in the mesh when you turn the encryption off: without rules they accept every connection, as before. Later upgrades keep the option.
 

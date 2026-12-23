@@ -265,6 +265,7 @@ test('turns the encryption on and off for a running install in two steps', () =>
     const run = install(['', '', '', '', ''], env);
     assert.equal(run.status, 0, run.stderr);
     assert.equal(run.releases.length, 2);
+    assert.match(run.stdout, /The bundled databases restart now, once/);
     assert.match(run.releases[0], step);
     assert.match(run.releases[1], new RegExp(`istio\\.mesh=${mesh} `));
     assert.doesNotMatch(run.releases[1], /PERMISSIVE/);
