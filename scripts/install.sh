@@ -166,6 +166,50 @@ installed_version() {
     -o 'jsonpath={.items[0].metadata.labels.app\.kubernetes\.io/version}' 2>/dev/null || true
 }
 
+# One value of the newest revision, chart defaults included: stored_value <pattern in compact JSON>.
+stored_value() {
+  printf '%s' "$STORED_VALUES" | sed -n "s/.*$1.*/\\1/p"
+}
+# Sets MESH_STORED, MODE_STORED and POLICY_STORED. Stops when Helm cannot read the values.
+read_stored_state() {
+  if ! STORED_VALUES="$(helm get values "$RELEASE" --namespace "$NAMESPACE" --all -o json | tr -d '\n')"; then
+    echo "Error: could not read the settings of the installed release."
+    exit 1
+  fi
+  MESH_STORED="$(stored_value '"mesh":"\([a-z]*\)"')"
+  MODE_STORED="$(stored_value '"peerAuthentication":{"mode":"\([A-Z]*\)"')"
+  POLICY_STORED="$(stored_value '"networkPolicy":{"enabled":\(true\)')"
+}
+# The switch of the encryption stopped between its two steps: the pods are in the mesh, but nothing
+# is refused yet.
+switch_open() { [ "$MESH_STORED" = "ambient" ] && [ "$MODE_STORED" != "STRICT" ]; }
+
+# Waits until every pod of the release runs in the mesh, so that no rule can cut an old one off.
+wait_for_mesh() {
+  local waited=0
+  kubectl rollout status deployment -l "$PART_OF" --namespace "$NAMESPACE" --timeout=15m
+  while [ -n "$(kubectl get pods --namespace "$NAMESPACE" -l "$PART_OF,istio.io/dataplane-mode!=ambient" \
+    --field-selector=status.phase=Running -o name)" ]; do
+    if [ "$waited" -ge 600 ]; then
+      echo "Error: old pods are still running, so the traffic between the services is not protected yet."
+      echo "Every connection still works. Run this script again to finish."
+      exit 1
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+}
+
+# refuse_other_value <variable> <its value> <installed state>
+refuse_other_value() {
+  [ -n "$2" ] && [ "$2" != "$3" ] || return 0
+  echo "Error: $1=$2, but the installed release has $3, and an upgrade that keeps all settings does not change it."
+  echo "To change it: KEEP_SETTINGS=false $1=$2 ./scripts/install.sh"
+  echo "or, to keep the settings that you added outside this script: README, \"Traffic Between the Services\"."
+  echo "Nothing was changed."
+  exit 1
+}
+
 if [ "$INSTALLED" = "true" ]; then
   [ -n "${KEEP_SETTINGS:-}" ] || KEEP_SETTINGS="$(ask_yes_no "Upgrade and keep all settings?" y)"
   if [ "$KEEP_SETTINGS" = "true" ]; then
@@ -175,15 +219,37 @@ if [ "$INSTALLED" = "true" ]; then
       echo "Update Helm and run this script again. Nothing was changed."
       exit 1
     fi
-    if [ -n "${ENCRYPT_TRAFFIC:-}${NETWORK_POLICY:-}" ]; then
-      echo "ENCRYPT_TRAFFIC and NETWORK_POLICY are not applied, because the settings stay as they are."
+    read_stored_state
+    refuse_other_value ENCRYPT_TRAFFIC "${ENCRYPT_TRAFFIC:-}" "$([ "$MESH_STORED" = "ambient" ] && echo true || echo false)"
+    refuse_other_value NETWORK_POLICY "${NETWORK_POLICY:-}" "${POLICY_STORED:-false}"
+    # Helm takes the values of the last revision that succeeded, so an encryption that was turned on
+    # is named here.
+    STATE_ARGS=()
+    if [ "$MESH_STORED" = "ambient" ]; then
+      STATE_ARGS=(--set istio.enabled=true --set istio.mesh=ambient --set istio.peerAuthentication.mode=STRICT)
+    fi
+    if switch_open; then
+      echo "The encryption between the services was not finished. This run finishes it."
+      if [ -n "$(kubectl get pods --namespace "$NAMESPACE" -l "app.kubernetes.io/instance in (${RELEASE}-postgresql,${RELEASE}-redis),istio.io/dataplane-mode!=ambient" -o name)" ]; then
+        echo "Error: the bundled PostgreSQL or Redis is not in the mesh. Finish with one of these:"
+        echo "  on:  KEEP_SETTINGS=false ENCRYPT_TRAFFIC=true ./scripts/install.sh"
+        echo "  off: KEEP_SETTINGS=false ENCRYPT_TRAFFIC=false ./scripts/install.sh"
+        exit 1
+      fi
+      wait_for_mesh
     fi
     before="$(installed_version)"
     set_wait_args
     helm upgrade "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" --reset-then-reuse-values \
+      ${STATE_ARGS[@]+"${STATE_ARGS[@]}"} \
       ${CSMS_WAIT_ARGS[@]+"${CSMS_WAIT_ARGS[@]}"}
     echo ""
     echo "EVtivity CSMS upgraded: ${before:-unknown} -> $(installed_version)"
+    read_stored_state
+    if switch_open; then
+      echo "Error: the traffic between the services is not protected yet. Run this script again to finish."
+      exit 1
+    fi
     exit 0
   fi
   echo "The script sets up everything again: settings that you added outside this script are reset."
@@ -784,17 +850,7 @@ if [ "$INSTALLED" = "true" ] && [ "$MESH" != "$MESH_BEFORE" ]; then
   echo "Step 1 of 2: every pod in the mesh, nothing refused yet..."
   install_csms --set istio.enabled=true --set istio.mesh=ambient --set networkPolicy.enabled=false \
     --set istio.peerAuthentication.mode=PERMISSIVE
-  kubectl rollout status deployment -l "$PART_OF" --namespace "$NAMESPACE" --timeout=15m
-  waited=0
-  while [ -n "$(kubectl get pods --namespace "$NAMESPACE" -l "$PART_OF,istio.io/dataplane-mode!=ambient" \
-    --field-selector=status.phase=Running -o name)" ]; do
-    if [ "$waited" -ge 600 ]; then
-      echo "Error: old pods are still running. Every connection still works. Run this script again."
-      exit 1
-    fi
-    sleep 5
-    waited=$((waited + 5))
-  done
+  wait_for_mesh
   echo "Step 2 of 2..."
 fi
 install_csms

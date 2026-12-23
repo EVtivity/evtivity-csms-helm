@@ -68,7 +68,7 @@ bash evtivity-csms/scripts/install.sh
 
 The script prompts for gateway implementation (Istio or Envoy Gateway), installs PostgreSQL, Redis, generates OCPP TLS certificates, and deploys the CSMS chart with random secrets.
 
-On a working install the script asks "Upgrade and keep all settings?" first. Yes, the default, upgrades the CSMS only and keeps every value of the release, also the ones you set outside the script. It needs Helm 3.14 or later (`helm upgrade --reset-then-reuse-values`). No goes through every question again and resets the values that you set outside the script. `KEEP_SETTINGS=true` or `false` answers the question.
+On a working install the script asks "Upgrade and keep all settings?" first. Yes, the default, upgrades the CSMS only and keeps every value of the release, also the ones you set outside the script. It needs Helm 3.14 or later (`helm upgrade --reset-then-reuse-values`). No goes through every question again and resets the values that you set outside the script. `KEEP_SETTINGS=true` or `false` answers the question. When an earlier run stopped while it turned the encryption on or off, this upgrade ends with the encryption on.
 
 To provide your own secrets:
 

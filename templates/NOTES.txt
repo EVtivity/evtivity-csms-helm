@@ -77,7 +77,7 @@ You will be required to change your password on first login.
 Traffic between the services: encrypted, and each service accepts only the callers it needs.
 {{- else }}
 
-Traffic between the services: NOT protected yet. The pods join the mesh, but unencrypted
+WARNING: the traffic between the services is NOT protected yet. The pods join the mesh, but unencrypted
 connections and unknown callers are still accepted. Once every pod is ready, upgrade with
 istio.peerAuthentication.mode=STRICT (to turn it on) or istio.mesh=none (to turn it off).
 {{- end }}

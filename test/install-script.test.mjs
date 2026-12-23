@@ -45,6 +45,9 @@ case "${name} $*" in
   "kubectl get networkpolicy"*) echo "$STUB_POLICIES" ;;
   "kubectl get pod evtivity-network-check"*) printf '%s' "$STUB_CHECK" ;;
   "helm repo add"*) env | grep '^HELM_REPOSITORY' >> "${calls}" ;;
+  "helm get values"*)
+    if grep -q '^helm upgrade evtivity ' "${calls}"; then printf '%s\\n' "\${STUB_VALUES_AFTER:-$STUB_VALUES}"; else printf '%s\\n' "$STUB_VALUES"; fi ;;
+  "kubectl get pods --namespace evtivity -l app.kubernetes.io/instance in"*) echo "$STUB_DATABASES_OUTSIDE" ;;
   "helm version"*) printf '%s' "\${STUB_HELM:-v3.14.0}" ;;
   "kubectl get deployment --namespace evtivity"*/version*)
     if grep -q '^helm upgrade evtivity ' "${calls}"; then printf 0.2.0; else printf 0.1.56; fi ;;
@@ -341,4 +344,67 @@ test('names the Helm version that keeping the settings needs', () => {
     assert.doesNotMatch(run(old).calls, /upgrade/);
   }
   for (const recent of ['v3.14.0', 'v3.22.1', 'v4.0.1']) assert.equal(run(recent).status, 0);
+});
+
+/** helm get values --all -o json, as Helm prints it. */
+const values = (mesh, mode, policies = false) =>
+  JSON.stringify({
+    css: { env: { mode: 'standby' } },
+    istio: { enabled: mesh !== undefined, ...(mesh && { mesh }), peerAuthentication: { mode } },
+    networkPolicy: { enabled: policies, gatewayFrom: [] },
+  });
+const KEEP = { ...ASKED, KEEP_SETTINGS: 'true', STUB_HISTORY: 'deployed', STUB_INSTALLED: '1' };
+
+test('finishes an encryption that stopped between its two steps', () => {
+  const open = { ...KEEP, STUB_VALUES: values('ambient', 'PERMISSIVE') };
+  const run = install([], { ...open, STUB_VALUES_AFTER: values('ambient', 'STRICT') });
+  assert.equal(run.status, 0, run.stderr);
+  const upgrade = run.calls.split('\n').filter((l) => l.startsWith('helm upgrade'));
+  assert.equal(upgrade.length, 1);
+  assert.match(upgrade[0], /--reset-then-reuse-values --set istio\.enabled=true --set istio\.mesh=ambient --set istio\.peerAuthentication\.mode=STRICT /);
+  // The rules come only after every pod joined.
+  const wait = run.calls.indexOf('rollout status deployment');
+  assert.ok(wait > 0 && wait < run.calls.indexOf(upgrade[0]));
+
+  // Never a success in the open state.
+  const stillOpen = install([], open);
+  assert.equal(stillOpen.status, 1);
+  assert.match(stillOpen.stdout, /not protected yet/);
+  const noDatabase = install([], { ...open, STUB_DATABASES_OUTSIDE: 'pod/evtivity-redis-master-0' });
+  assert.equal(noDatabase.status, 1);
+  assert.match(noDatabase.stdout, /ENCRYPT_TRAFFIC=true \.\/scripts/);
+  assert.doesNotMatch(noDatabase.calls, /helm upgrade/);
+  const failedWait = install([], open, 'rollout status deployment');
+  assert.notEqual(failedWait.status, 0);
+  assert.doesNotMatch(failedWait.calls, /helm upgrade/);
+  const unread = install([], open, 'get values');
+  assert.equal(unread.status, 1);
+  assert.doesNotMatch(unread.calls, /helm upgrade/);
+});
+
+test('an upgrade that keeps the settings names a finished encryption and waits for nothing', () => {
+  const run = install([], { ...KEEP, STUB_VALUES: values('ambient', 'STRICT') });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.calls, /helm upgrade evtivity .*istio\.mesh=ambient .*mode=STRICT/);
+  assert.doesNotMatch(run.calls, /rollout status/);
+});
+
+test('refuses a protection from the environment that the kept settings do not have', () => {
+  const plain = values(undefined, 'STRICT');
+  const cases = [
+    [{ ENCRYPT_TRAFFIC: 'true' }, plain],
+    [{ ENCRYPT_TRAFFIC: 'false' }, values('ambient', 'STRICT')],
+    [{ NETWORK_POLICY: 'true' }, plain],
+    [{ NETWORK_POLICY: 'false' }, values(undefined, 'STRICT', true)],
+  ];
+  for (const [env, stored] of cases) {
+    const run = install([], { ...KEEP, ...env, STUB_VALUES: stored });
+    const [name, value] = Object.entries(env)[0];
+    assert.equal(run.status, 1);
+    assert.match(run.stdout, new RegExp(`KEEP_SETTINGS=false ${name}=${value} \\./scripts/install\\.sh`));
+    assert.doesNotMatch(run.calls, /helm upgrade/);
+    // The value that is installed already changes nothing.
+    const same = install([], { ...KEEP, [name]: value === 'true' ? 'false' : 'true', STUB_VALUES: stored });
+    assert.equal(same.status, 0, same.stderr);
+  }
 });

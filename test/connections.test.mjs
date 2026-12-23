@@ -295,7 +295,7 @@ test('the install notes say whether the traffic is protected', (t) => {
   const notes = (values) => notesOf(renderCopy(values, dir));
   assert.match(notes({}), /not encrypted and not restricted/);
   assert.match(notes(POLICIES), /not encrypted\. Network policies let/);
-  assert.match(notes({ ...MESH, 'istio.peerAuthentication.mode': 'PERMISSIVE' }), /NOT protected yet/);
+  assert.match(notes({ ...MESH, 'istio.peerAuthentication.mode': 'PERMISSIVE' }), /WARNING: the traffic between the services is NOT protected yet/);
   assert.match(notes({ ...MESH, ...BUNDLED }), /encrypted, and each service accepts only/);
   assert.doesNotMatch(notes({ ...MESH, ...BUNDLED }), /external PostgreSQL/);
   assert.match(notes(MESH), /external PostgreSQL or Redis is not covered: use TLS/);
