@@ -486,8 +486,8 @@ if [ "$INSTALLED" = "true" ]; then
     elif [ "$HAND_WRITTEN" = "true" ] && [ "$OWN_GATEWAY" = "false" ] && [ "$NOW_csms" = "csms.$DEFAULT_DOMAIN" ] && [ "$HTTPS_ON" = "false" ]; then
       echo "The web addresses end in $DEFAULT_DOMAIN. For a domain of your own with HTTPS: README, \"Your Own Domain\" (DOMAIN=...)."
     fi
-    if [ "$OWN_GATEWAY" = "false" ] && { [ "$HTTPS_ON" = "true" ] || [ -n "$WEB_CERT" ]; }; then check_https; fi
     client_address_note
+    if [ "$OWN_GATEWAY" = "false" ] && { [ "$HTTPS_ON" = "true" ] || [ -n "$WEB_CERT" ]; }; then check_https; fi
     exit 0
   fi
   read_state
@@ -677,12 +677,12 @@ fi
 # DOMAIN, TLS_SECRET or TLS_ISSUER and the variables in scripts/domain.sh skip the questions.
 resolve_domain true
 domain_values
-# The Service of the Istio gateway keeps the address of the client, on an installed release only when
-# it is set there: see client_address_note.
+# A new Istio gateway keeps the address of the client. One that is installed keeps its setting: see
+# client_address_note.
 TRAFFIC_POLICY=""
 if [ "$ISTIO_ENABLED" = "true" ]; then
   TRAFFIC_POLICY=Local
-  [ "$INSTALLED" = "false" ] || TRAFFIC_POLICY="$(stored_value '"externalTrafficPolicy":"\([A-Za-z]*\)"')"
+  [ "$INSTALLED" = "false" ] || [ "$(stored_value '"gatewayClassName":"\([^"]*\)"')" != "istio" ] || TRAFFIC_POLICY="$(stored_value '"externalTrafficPolicy":"\([A-Za-z]*\)"')"
 fi
 
 # --- Install bundled PostgreSQL and Redis? ---
@@ -1358,5 +1358,5 @@ fi
 
 echo ""
 echo "Run 'kubectl get pods -n $NAMESPACE' to check status."
-if [ -n "$WEB_CERT" ]; then check_https; fi
 client_address_note
+if [ -n "$WEB_CERT" ]; then check_https; fi

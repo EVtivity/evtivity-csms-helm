@@ -334,6 +334,11 @@ test('a full run after a move is no loss of routes', () => {
   const env = { DOMAIN: 'example.com', TLS_SECRET: 'web', ...secret(SERVICES.map((s) => `${s}.example.com`)) };
   const moved = done(install([], { ...KEEP, ...env }, withValues(PAGE)));
   done(install(ENTER, env, moved.cluster));
+  // A changed rule in one of the five is the operator's.
+  const changed = installed(moved);
+  changed.gatewayAPI.routes[0].rules[1].path = '/depot';
+  stops(install(ENTER, env, withValues(changed)), /entries of your own/);
+  assert.deepEqual(installed(done(install([], { ...KEEP, ...env }, withValues(changed)))).gatewayAPI.routes, changed.gatewayAPI.routes);
 });
 
 test('an upgrade leaves lists written by hand and only warns about them', () => {
@@ -386,6 +391,12 @@ test('keeps the address of the clients at a new Istio gateway, and names the set
   // Without a trusted range the API believes nobody, so there is nothing to say.
   assert.doesNotMatch(done(install([], { ...KEEP, ...cluster }, OLD)).stdout, /hides the address/);
   assert.doesNotMatch(done(install([], { ...KEEP, ...EXACT, STUB_POLICY: 'Local' }, SERVES_HTTPS)).stdout, /hides the address/);
+  // A failed check does not hide it.
+  const failed = install([], { ...KEEP, ...EXACT, ...cluster, STUB_NO_API: '1' }, SERVES_HTTPS);
+  assert.match(failed.stdout, /hides the address of the clients[\s\S]*does not reach the API/);
+  // From Envoy Gateway to Istio the gateway is a new one.
+  const envoy = withValues({ ...JSON.parse(SERVES_HTTPS.values), gatewayAPI: { ...JSON.parse(SERVES_HTTPS.values).gatewayAPI, gateway: { gatewayClassName: 'eg' } } });
+  assert.match(done(install(ENTER, OWN, envoy)).release, /istio\.externalTrafficPolicy=Local /);
   // What the operator turned on stays in a full run.
   const local = withValues({ ...JSON.parse(SERVES_HTTPS.values), istio: { externalTrafficPolicy: 'Local' } });
   assert.match(done(install(ENTER, { ...OWN, ...cluster }, local)).release, /istio\.externalTrafficPolicy=Local /);

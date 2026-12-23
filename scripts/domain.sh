@@ -62,6 +62,14 @@ fresh_domain_state() {
   for service in $SERVICES; do printf -v "NOW_$service" '%s' "$service.$DEFAULT_DOMAIN"; done
   PLAIN_NOW="$NOW_ocpp"
 }
+# chart_routes: the default routes of this chart as compact JSON, without the brackets of the list.
+chart_routes() {
+  awk '/^gatewayAPI:/ { g = 1 } g && /^  routes:/ { p = 1; next } p && !/^    / { exit } !p { next }
+    /- host:/ { printf "%s{\"host\":\"%s\",\"rules\":[", n++ ? "]}," : "", $3; r = 0 }
+    /- path:/ { printf "%s{\"path\":\"%s\",", r++ ? "," : "", $3 }
+    / service:/ { printf "\"service\":\"%s\"}", $2 }
+    END { printf "]}" }' "$CHART_DIR/values.yaml"
+}
 read_domain_state() {
   local own routes="" listeners="" service host hosts simple listener names plain=true short=true
   fresh_domain_state
@@ -107,8 +115,8 @@ read_domain_state() {
       DOMAIN_NOW="${NOW_csms#*.}"
     fi
     OTHER_ROUTES="$(printf '%s' "$routes" | grep -Eo '"host":"[^"]*"' | cut -d'"' -f4 | paste -sd' ' -)"
-    # The five short names alone are the routes of the chart, as a move writes them.
-    if [ "$short" = "true" ] && [ "$(printf '%s\n' "$OTHER_ROUTES" | wc -w)" -eq 5 ]; then ROUTES_NOW=chart; fi
+    # A move writes the routes of the chart into the release. They are the operator's once a rule differs.
+    case "$routes" in "$(chart_routes)]"*) ROUTES_NOW=chart ;; esac
   fi
   if [ -n "$listeners" ]; then
     LISTENERS_NOW=page
