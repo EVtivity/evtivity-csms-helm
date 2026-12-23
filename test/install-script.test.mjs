@@ -26,6 +26,7 @@ echo "${name} $*" >> "${calls}"
 case "${name} $*" in
   *"${failOn}"*) echo "the cluster said no"; exit 1 ;;
   "kubectl get gatewayclass eg"*) exit 1 ;;
+  "kubectl get secret evtivity-ocpp-tls evtivity-css-tls"*) [ -n "$STUB_INSTALLED" ] || exit 1 ;;
   "kubectl get secret evtivity-secrets"*|"kubectl get secret evtivity-postgresql"*|"kubectl get secret evtivity-grafana"*)
     [ -z "$STUB_INSTALLED" ] || printf '%s-of-the-first-run-0123456789ab' "$(echo "$*" | sed 's/.*data.\\([A-Za-z_-]*\\).*/\\1/')" | base64 ;;
   "helm status"*) [ -n "$STUB_INSTALLED" ] || exit 1 ;;
@@ -149,4 +150,15 @@ test('never removes a working install and prints no password it did not set', ()
     assert.doesNotMatch(run.calls, /helm uninstall/);
     assert.match(run.stdout, /Admin password: unchanged/);
   }
+});
+
+test('keeps the OCPP certificate on a second run unless other names are asked for', () => {
+  const made = /create secret generic evtivity-ocpp-tls/;
+  assert.match(install(['', '', '', '', '']).calls, made);
+  const again = install(['', '', '', '', ''], { STUB_INSTALLED: '1' });
+  assert.equal(again.status, 0, again.stderr);
+  assert.doesNotMatch(again.calls, /(create|delete) secret (generic )?evtivity-(ocpp|css)-tls/);
+  assert.match(again.release, /ocpp\.tls\.certSecret=evtivity-ocpp-tls /);
+  const env = { STUB_INSTALLED: '1', OCPP_TLS_HOSTS: 'ocpp.example.com' };
+  assert.match(install(['', '', '', '', ''], env).calls, made);
 });

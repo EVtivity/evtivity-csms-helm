@@ -421,6 +421,8 @@ The install script generates self-signed certificates automatically. The server 
 OCPP_TLS_HOSTS=ocpp.example.com OCPP_TLS_IPS=203.0.113.10 ./scripts/install.sh
 ```
 
+A second run keeps the certificate and its CA, so stations and Local Controllers that trust the CA stay connected. A run with `OCPP_TLS_HOSTS` or `OCPP_TLS_IPS` creates a new CA and certificate: install the new CA on the stations and controllers afterwards.
+
 Check the names with `kubectl get secret evtivity-ocpp-tls -n evtivity -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -text`.
 
 To use your own certificates:

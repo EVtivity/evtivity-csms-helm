@@ -248,6 +248,12 @@ fi
 #   host(s) in values.yaml.
 # OCPP_TLS_IPS: comma-separated IP addresses (e.g. the TLS LoadBalancer IP).
 # The in-cluster OCPP Service names (used by the simulator) are always added.
+# With neither set, a second run keeps the certificate of the first one.
+KEEP_OCPP_TLS=false
+if [ -z "${OCPP_TLS_HOSTS:-}${OCPP_TLS_IPS:-}" ] &&
+  kubectl get secret "${RELEASE}-ocpp-tls" "${RELEASE}-css-tls" --namespace "$NAMESPACE" > /dev/null 2>&1; then
+  KEEP_OCPP_TLS=true
+fi
 if [ -z "${OCPP_TLS_HOSTS:-}" ]; then
   OCPP_TLS_HOSTS="$(awk '
     /^[^[:space:]#]/ { in_gw = ($0 ~ /^gatewayAPI:/) }
@@ -278,7 +284,7 @@ for ip in $(echo "$OCPP_TLS_IPS" | tr ',' ' '); do
   fi
   add_san "IP:$ip"
 done
-echo "OCPP TLS certificate names: $OCPP_SAN"
+[ "$KEEP_OCPP_TLS" = "true" ] || echo "OCPP TLS certificate names: $OCPP_SAN"
 
 # --- Redis ACL users: one per service (redis/acl-rules.conf) ---
 # Bundled Redis: passwords are generated unless REDIS_<USER>_PASSWORD is set.
@@ -479,6 +485,10 @@ CSS_TLS_SECRET="${RELEASE}-css-tls"
 CERT_DIR="$WORK_DIR/certs"
 mkdir -p "$CERT_DIR"
 
+# Stations and Local Controllers trust the CA of the first run: a new one would shut them out.
+if [ "$KEEP_OCPP_TLS" = "true" ]; then
+  echo "OCPP TLS certificate exists ($OCPP_TLS_SECRET), keeping it."
+else
 echo "Generating OCPP mTLS certificates..."
 
 # CA
@@ -525,6 +535,7 @@ quiet kubectl create secret generic "$CSS_TLS_SECRET" \
   --from-file=ca.pem="$CERT_DIR/ca.pem"
 
 echo "OCPP mTLS and CSS client certificates ready."
+fi
 
 # --- Credential rotation values ---
 # Bitnami Redis rebuilds its ACL file at start from the Secret <release>-redis-acl
