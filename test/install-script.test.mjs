@@ -6,6 +6,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { connect, createServer } from 'node:tls';
 
 const script = new URL('../scripts/install.sh', import.meta.url).pathname;
 // Commands that change the cluster.
@@ -50,6 +51,8 @@ case "${name} $*" in
   "helm get values"*)
     if grep -q '^helm upgrade evtivity ' "${calls}"; then printf '%s\\n' "\${STUB_VALUES_AFTER:-$STUB_VALUES}"; else printf '%s\\n' "$STUB_VALUES"; fi ;;
   "kubectl get pods --namespace evtivity -l app.kubernetes.io/instance in"*) echo "$STUB_DATABASES_OUTSIDE" ;;
+  "kubectl create secret generic"*)
+    for arg in "$@"; do case "$arg" in --from-file=*) f="\${arg#--from-file=}"; cp "\${f#*=}" "${dir}/$4-\${f%%=*}" ;; esac; done ;;
   "helm version"*) printf '%s' "\${STUB_HELM:-v3.14.0}" ;;
   "kubectl get deployment --namespace evtivity"*/version*)
     if grep -q '^helm upgrade evtivity ' "${calls}"; then printf 0.2.0; else printf 0.1.56; fi ;;
@@ -74,7 +77,7 @@ esac
   });
   const log = readFileSync(calls, 'utf8');
   const releases = log.split('\n').filter((l) => l.includes('--set fullnameOverride'));
-  return { ...run, calls: log, releases, release: releases[0] };
+  return { ...run, files: dir, calls: log, releases, release: releases[0] };
 }
 
 test('uses the bundled servers with the default answers', () => {
@@ -427,22 +430,43 @@ test('never sets an install that serves HTTPS back to HTTP', () => {
   assert.equal(install(['', '', '', '', ''], env, 'get values').status, 1);
 });
 
-test('signs every certificate with SHA-256, also with the LibreSSL of macOS', () => {
-  const { calls } = install(['', '', '', '', ''], { REDIS_TLS: 'true' });
-  const signing = calls.split('\n').filter((l) => /^openssl (req|x509 -req)/.test(l));
+test('makes certificates that OpenSSL 3 accepts, also with the LibreSSL of macOS', async () => {
+  const { calls, files } = install(['', '', '', '', ''], { REDIS_TLS: 'true' });
+  const lines = calls.split('\n');
+  const signing = lines.filter((l) => /^openssl (req|x509 -req)/.test(l));
   assert.equal(signing.length, 8);
   for (const line of signing) assert.match(line, / -sha256 /);
+  const keys = lines.filter((l) => /^openssl req/.test(l));
+  assert.equal(keys.length, 5);
+  for (const line of keys) assert.match(line, /ec_param_enc:named_curve/);
+
+  // The station side: both certificates checked against the CA, with the OpenSSL of Node.
+  const read = (secret, name) => readFileSync(join(files, `${secret}-${name}`));
+  const server = createServer({
+    cert: read('evtivity-ocpp-tls', 'tls.crt'), key: read('evtivity-ocpp-tls', 'tls.key'), ca: read('evtivity-ocpp-tls', 'ca.crt'),
+    requestCert: true, rejectUnauthorized: true,
+  }, (socket) => socket.end('hello'));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const text = await new Promise((resolve, reject) => {
+    const client = connect({
+      host: '127.0.0.1', port: server.address().port, servername: 'evtivity-ocpp',
+      cert: read('evtivity-css-tls', 'client.pem'), key: read('evtivity-css-tls', 'client-key.pem'), ca: read('evtivity-css-tls', 'ca.pem'),
+    });
+    client.on('data', (data) => resolve(data.toString()));
+    client.on('error', reject);
+  }).finally(() => server.close());
+  assert.equal(text, 'hello');
 });
 
-test('names an OCPP certificate that is signed with SHA-1, and loads a new one', () => {
+test('names an OCPP certificate that is in a form that is refused, and loads a new one', () => {
   const certificate = (digest) => {
     const pem = spawnSync('openssl', ['req', '-x509', `-${digest}`, '-newkey', 'rsa:2048', '-nodes', '-keyout', '/dev/null', '-subj', '/CN=x', '-days', '1'], { encoding: 'utf8' }).stdout;
     return Buffer.from(pem).toString('base64');
   };
   const env = { STUB_INSTALLED: '1', STUB_HISTORY: 'deployed', STUB_VALUES: '{}' };
-  assert.match(install(['', '', '', '', ''], { ...env, STUB_CERTIFICATE: certificate('sha1') }).stdout, /signed with SHA-1/);
+  assert.match(install(['', '', '', '', ''], { ...env, STUB_CERTIFICATE: certificate('sha1') }).stdout, /explicit curve parameters/);
   const good = install(['', '', '', '', ''], { ...env, STUB_CERTIFICATE: certificate('sha256') });
-  assert.doesNotMatch(good.stdout, /SHA-1/);
+  assert.doesNotMatch(good.stdout, /WARNING/);
   assert.doesNotMatch(good.calls, /rollout restart/);
   const renewed = install(['', '', '', '', ''], { ...env, OCPP_TLS_HOSTS: 'ocpp.example.com' });
   assert.match(renewed.calls, /rollout restart deployment\/evtivity-ocpp deployment\/evtivity-css/);

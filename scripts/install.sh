@@ -93,11 +93,12 @@ istio_platform() {
   esac
 }
 
-# Certificates are signed with SHA-256 by name: the LibreSSL of macOS signs with SHA-1 by default
-# (openssl x509 -req), and OpenSSL 3 refuses such a certificate.
-sha1_certificate() {
+# The certificate commands name SHA-256 and the named curve: the LibreSSL of macOS signs with SHA-1
+# and writes out the curve parameters by default, and OpenSSL 3 refuses both.
+refused_certificate() {
   kubectl get secret "$1" --namespace "$NAMESPACE" -o 'jsonpath={.data.tls\.crt}' 2>/dev/null |
-    base64 --decode 2>/dev/null | openssl x509 -noout -text 2>/dev/null | grep -iq 'signature algorithm:.*sha1'
+    base64 --decode 2>/dev/null | openssl x509 -noout -text 2>/dev/null |
+    grep -Eiq 'signature algorithm:.*sha1|field type: prime-field'
 }
 
 redis_password_of() {
@@ -669,10 +670,10 @@ if [ "$REDIS_TLS" = "true" ] && [ "$INSTALL_REDIS" = "y" ]; then
     echo "Generating the Redis TLS certificate..."
     REDIS_CERT_DIR="$WORK_DIR/redis-tls"
     mkdir -p "$REDIS_CERT_DIR"
-    openssl req -x509 -sha256 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+    openssl req -x509 -sha256 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve \
       -keyout "$REDIS_CERT_DIR/ca.key" -out "$REDIS_CERT_DIR/ca.crt" \
       -days 3650 -nodes -subj "/CN=EVtivity Redis CA" 2>/dev/null
-    openssl req -sha256 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+    openssl req -sha256 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve \
       -keyout "$REDIS_CERT_DIR/tls.key" -out "$REDIS_CERT_DIR/tls.csr" \
       -nodes -subj "/CN=${RELEASE}-redis-master" 2>/dev/null
     {
@@ -735,15 +736,16 @@ mkdir -p "$CERT_DIR"
 # Stations and Local Controllers trust the CA of the first run: a new one would shut them out.
 if [ "$KEEP_OCPP_TLS" = "true" ]; then
   echo "OCPP TLS certificate exists ($OCPP_TLS_SECRET), keeping it."
-  if sha1_certificate "$OCPP_TLS_SECRET"; then
-    echo "WARNING: it is signed with SHA-1, which newer stations and the simulator refuse. For a new one, whose"
-    echo "CA every station must then trust, set OCPP_TLS_HOSTS and run this script again without keeping all settings."
+  if refused_certificate "$OCPP_TLS_SECRET"; then
+    echo "WARNING: an earlier script on macOS made it in a form (SHA-1, explicit curve parameters) that newer"
+    echo "stations and the simulator refuse. For a new one, whose CA every station must then trust, set"
+    echo "OCPP_TLS_HOSTS and run this script again without keeping all settings."
   fi
 else
 echo "Generating OCPP mTLS certificates..."
 
 # CA
-openssl req -x509 -sha256 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+openssl req -x509 -sha256 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve \
   -keyout "$CERT_DIR/ca-key.pem" -out "$CERT_DIR/ca.pem" \
   -days 3650 -nodes -subj "/CN=EVtivity OCPP CA" 2>/dev/null
 
@@ -754,7 +756,7 @@ basicConstraints=CA:FALSE
 extendedKeyUsage=serverAuth
 subjectAltName=$OCPP_SAN
 EOF
-openssl req -sha256 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+openssl req -sha256 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve \
   -keyout "$CERT_DIR/tls.key" -out "$CERT_DIR/server.csr" \
   -nodes -subj "/CN=EVtivity OCPP Server" 2>/dev/null
 openssl x509 -req -sha256 -in "$CERT_DIR/server.csr" \
@@ -763,7 +765,7 @@ openssl x509 -req -sha256 -in "$CERT_DIR/server.csr" \
   -out "$CERT_DIR/tls.crt" -days 3650 2>/dev/null
 
 # Client cert for CSS simulator signed by same CA
-openssl req -sha256 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+openssl req -sha256 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve \
   -keyout "$CERT_DIR/client-key.pem" -out "$CERT_DIR/client.csr" \
   -nodes -subj "/CN=css-simulator" 2>/dev/null
 openssl x509 -req -sha256 -in "$CERT_DIR/client.csr" \
