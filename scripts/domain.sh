@@ -507,6 +507,7 @@ forward_gateway() {
   end_forward
   kubectl port-forward --namespace "$namespace" "service/$service" "${ports[@]}" > "$WORK_DIR/forward.log" 2>&1 &
   CHECK_PID=$!
+  disown # else the shell reports it as terminated
   for _ in $(seq 1 20); do
     HTTP_PORT="$(sed -nE 's/^Forwarding from 127\.0\.0\.1:([0-9]+) -> .*/\1/p' "$WORK_DIR/forward.log" | sed -n 1p)"
     HTTPS_PORT="$(sed -nE 's/^Forwarding from 127\.0\.0\.1:([0-9]+) -> .*/\1/p' "$WORK_DIR/forward.log" | sed -n 2p)"

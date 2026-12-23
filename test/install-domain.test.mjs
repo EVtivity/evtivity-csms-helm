@@ -114,6 +114,7 @@ test('serves HTTPS and trusts the range of the pods', () => {
   assert.match(run.stdout, /wss:\/\/ocpp\.charging\.example\.com\/<stationId> \(recommended\)/);
   assert.match(run.stdout, /password of a station on ws:\/\/ travels readable[\s\S]*OCPP_HTTP_HOSTS=none/);
   assert.match(run.stdout, /HTTPS works/);
+  assert.equal(run.stderr, '');
   for (const name of NAMES) assert.match(run.stdout, new RegExp(`${name} +A +203\\.0\\.113\\.10\n`));
   assert.doesNotMatch(run.stdout, /WARNING/);
   const none = done(install(ENTER, { ...OWN, OCPP_HTTP_HOSTS: 'none' }));
