@@ -366,6 +366,17 @@ test('a Gateway of the user decides its domain itself', () => {
   assert.doesNotMatch(done(install([], KEEP, shared)).calls, /domain\.yaml|port-forward/);
 });
 
+test('stops before a new Envoy Gateway that the cluster is too old for', () => {
+  const run = (env) => install(['2', '', '', '', ''], env);
+  stops(run({ STUB_KUBERNETES: '33' }), /Envoy Gateway 1\.10\.1 needs Kubernetes 1\.34 or later and this cluster has 1\.33: .*set ENVOY_GATEWAY_VERSION=1\.9\.5\./);
+  stops(run({ STUB_KUBERNETES: '31+' }), /has 1\.31: .*ENVOY_GATEWAY_VERSION=1\.6\.7\./);
+  assert.match(done(run({ STUB_KUBERNETES: '31', ENVOY_GATEWAY_VERSION: '1.6.7' })).calls, /gateway-helm --version v1\.6\.7 /);
+  done(run({ STUB_KUBERNETES: '34' }));
+  // An installed one stays whatever the cluster is, and Istio does not ask.
+  done(run({ STUB_KUBERNETES: '31', STUB_RELEASES: 'eg x 1 deployed gateway-helm-v1.3.2 v1.3.2' }));
+  done(install(ENTER, { STUB_KUBERNETES: '31' }));
+});
+
 test('installs Envoy Gateway 1.10.1 and leaves an older one alone', () => {
   assert.match(done(install(['2', '', '', '', ''])).calls, /helm install eg \S+gateway-helm --version v1\.10\.1 /);
   const old = done(install(['2', '', '', '', ''], { STUB_RELEASES: 'eg envoy-gateway-system 1 deployed gateway-helm-v1.3.2 v1.3.2' }));

@@ -15,7 +15,7 @@ Helm chart for deploying [EVtivity CSMS](https://github.com/EVtivity/evtivity-cs
 
 ## Prerequisites
 
-- Kubernetes 1.26+, or 1.34+ with the Envoy Gateway that the install script installs (`ENVOY_GATEWAY_VERSION` names another version)
+- Kubernetes 1.26+, or 1.34+ with the Envoy Gateway that the install script installs (on an older cluster it stops and names a value for `ENVOY_GATEWAY_VERSION` that fits)
 - Helm 3.12+
 - For the install script: OpenSSL, and curl to check HTTPS
 

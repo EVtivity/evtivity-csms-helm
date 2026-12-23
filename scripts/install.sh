@@ -176,6 +176,31 @@ old_envoy_gateway() {
   esac
 }
 
+# check_kubernetes_for_envoy <minor version of Kubernetes>: stops when the cluster is older than the
+# chosen Envoy Gateway supports (https://gateway.envoyproxy.io/news/releases/matrix/).
+check_kubernetes_for_envoy() {
+  local version oldest fits="" needed=0
+  [ -n "$1" ] || return 0
+  while read -r version oldest; do
+    case "$ENVOY_GATEWAY_VERSION" in "${version%.*}".*) needed="$oldest" ;; esac
+    if [ -z "$fits" ] && [ "$1" -ge "$oldest" ]; then fits="$version"; fi
+  done <<EOF
+1.10.1 34
+1.9.5 33
+1.8.6 32
+1.7.5 32
+1.6.7 30
+1.5.9 30
+1.4.6 30
+1.3.3 29
+1.2.8 28
+1.1.4 27
+1.0.2 26
+EOF
+  [ "$1" -lt "$needed" ] || return 0
+  stop "Envoy Gateway $ENVOY_GATEWAY_VERSION needs Kubernetes 1.$needed or later and this cluster has 1.$1: update the cluster${fits:+, or set ENVOY_GATEWAY_VERSION=$fits}."
+}
+
 PART_OF="app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/part-of=evtivity-csms"
 
 # --- A working install: upgrade only? ---
@@ -859,6 +884,10 @@ if [ "$GATEWAY_CLASS" = "eg" ]; then
   read_cluster helm list -A
   ENVOY_RELEASES="$FOUND"
   case "$FOUND" in *"eg "*) ENVOY_INSTALLED=true ;; esac
+  if [ "$ENVOY_INSTALLED" = "false" ]; then
+    read_cluster kubectl get --raw /version
+    check_kubernetes_for_envoy "$(printf '%s' "$FOUND" | sed -n 's/.*"minor": *"\([0-9]*\).*/\1/p')"
+  fi
 fi
 POSTGRES_MEMORY=""
 REDIS_VALUES=""
