@@ -68,7 +68,7 @@ bash evtivity-csms/scripts/install.sh
 
 The script prompts for gateway implementation (Istio or Envoy Gateway), installs PostgreSQL, Redis, generates OCPP TLS certificates, and deploys the CSMS chart with random secrets.
 
-On a working install the script asks "Upgrade and keep all settings?" first. Yes, the default, upgrades the CSMS only and keeps every value of the release, also the ones you set outside the script. It needs Helm 3.14 or later (`helm upgrade --reset-then-reuse-values`). No goes through every question again and resets the values that you set outside the script. `KEEP_SETTINGS=true` or `false` answers the question. When an earlier run stopped while it turned the encryption on or off, this upgrade ends with the encryption on.
+It also asks whether to encrypt (Istio) or restrict (Envoy Gateway) the traffic between the services. Both are off by default: see [Traffic Between the Services](#traffic-between-the-services). On a working install it upgrades: see [Upgrading](#upgrading).
 
 To provide your own secrets:
 
@@ -108,6 +108,13 @@ helm upgrade evtivity oci://ghcr.io/evtivity/charts/evtivity-csms --version 0.1.
 
 `--reset-then-reuse-values` keeps the values you set yourself and takes the defaults of the new chart for all others. `--reuse-values` would leave out settings that are new in the chart.
 
+Or run `scripts/install.sh` of the new version, from its package or a checkout. On a working install it asks "Upgrade and keep all settings?" first:
+
+- Yes, the default, runs the command above and nothing else. When an earlier run stopped while it turned the encryption on or off, this upgrade ends with the encryption on.
+- No goes through every question again and resets the values that you set outside the script. The script stops when the release serves HTTPS, because it would set the gateway back to HTTP.
+
+`KEEP_SETTINGS=true` or `false` answers the question. To turn on an option that is new in the chart and keep all settings, add its value to the command above, for example the [encryption](#turn-it-on-or-off) or the [network policies](#network-policies-with-envoy-gateway).
+
 From a checkout, use `git checkout main && git pull` (or the tag of a version) and `.` in place of the package address and its version. Each release has one chart version with the same number, and the chart uses the images of its own version. Do not set only `image.tag` to another version.
 
 With Argo CD or Flux, point the application at the same package address, or at this repository and a release tag.
@@ -121,6 +128,12 @@ Helm waits for the migration hook up to `--timeout` (default `5m`). A migration 
 1. Create the five users in Redis. Keep the credential the running pods use. With the bundled Redis, re-running `scripts/install.sh` does this step and the next one.
 2. Upgrade with `--set secrets.redisUrl=` and the five `secrets.redisUrls.*` values, or add the five `REDIS_URL_*` keys to your existing Secret. Pods switch users as they roll. A pod that starts without its key fails with `CreateContainerConfigError` while the old pods keep running.
 3. When every pod runs the new version, disable or rotate the old credential.
+
+**Upgrading an install with Istio from 0.1.56 or earlier.** These releases rendered a `PeerAuthentication` and `AuthorizationPolicies` with `istio.enabled: true`. They work only on pods with an Istio sidecar, which neither the chart nor the script adds.
+
+- If you added sidecars yourself (namespace label `istio-injection=enabled` or `istio.io/rev`), the upgrade keeps these rules unchanged. The chart supports `istio.mesh: ambient` as the way forward. To switch, remove the label from the namespace, then turn the encryption on.
+- Without such a label, the upgrade removes the rules, which had no effect.
+- `helm template` and Argo CD cannot read the label. If you use sidecars with them, keep a copy of the rules (`helm get manifest evtivity -n evtivity`) in your own manifests before you upgrade.
 
 To reload the same version (pulls fresh images):
 
@@ -493,7 +506,7 @@ With the option on, every component runs under a service account of its own, `<r
 
 ##### Turn It On or Off
 
-A pod outside the mesh cannot reach a pod that accepts encrypted connections only. So a running install changes in two steps, in both directions. `scripts/install.sh` does both, together with the databases, when you answer no to "Upgrade and keep all settings?". To keep all settings, use Helm 3.14 or later:
+A pod outside the mesh cannot reach a pod that accepts encrypted connections only. So a running install changes in two steps, in both directions. `scripts/install.sh` does both, together with the databases, when you answer no to "Upgrade and keep all settings?". To keep all settings, use Helm 3.14 or later. The package address with its version works in place of `.`:
 
 ```bash
 # On only, before step 1: put the bundled databases into the mesh. Each restarts once.
@@ -536,14 +549,6 @@ helm install istio-cni cni $CHARTS --set profile=ambient
 helm install ztunnel ztunnel $CHARTS
 kubectl rollout restart deployment -n evtivity -l gateway.istio.io/managed
 ```
-
-##### Upgrade From 0.1.56 or Earlier
-
-Earlier releases rendered a `PeerAuthentication` and `AuthorizationPolicies` with `istio.enabled: true`. They work only on pods with an Istio sidecar, which neither the chart nor the script adds.
-
-- If you added sidecars yourself (namespace label `istio-injection=enabled` or `istio.io/rev`), the upgrade keeps these rules unchanged. The chart supports `istio.mesh: ambient` as the way forward. To switch, remove the label from the namespace, then turn the encryption on.
-- Without such a label, the upgrade removes the rules, which had no effect.
-- `helm template` and Argo CD cannot read the label. If you use sidecars with them, keep a copy of the rules (`helm get manifest evtivity -n evtivity`) in your own manifests before you upgrade.
 
 #### Network Policies with Envoy Gateway
 

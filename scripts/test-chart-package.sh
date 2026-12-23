@@ -25,9 +25,12 @@ VALUES=(
 for user in api ocpp ocpi worker css; do
   VALUES+=(--set "secrets.redisUrls.$user=redis://$user:p@r:6379" --set "$user.enabled=true")
 done
-helm template evtivity . "${VALUES[@]}" > "$TMP/checkout.yaml"
-helm template evtivity "$PACKAGE" "${VALUES[@]}" > "$TMP/package.yaml"
-cmp "$TMP/checkout.yaml" "$TMP/package.yaml"
+# The encryption and the network policies exclude each other, so each renders on its own.
+for option in istio.enabled=false istio.enabled=true,istio.mesh=ambient networkPolicy.enabled=true; do
+  helm template evtivity . "${VALUES[@]}" --set "$option" > "$TMP/checkout.yaml"
+  helm template evtivity "$PACKAGE" "${VALUES[@]}" --set "$option" > "$TMP/package.yaml"
+  cmp "$TMP/checkout.yaml" "$TMP/package.yaml"
+done
 
 for file in scripts/install.sh scripts/uninstall.sh redis/acl-rules.conf README.md LICENSE.md; do
   [ -f "$PACKAGE/$file" ] || { echo "missing in the package: $file"; exit 1; }

@@ -372,7 +372,7 @@ test('finishes an encryption that stopped between its two steps', () => {
   assert.match(stillOpen.stdout, /not protected yet/);
   const noDatabase = install([], { ...open, STUB_DATABASES_OUTSIDE: 'pod/evtivity-redis-master-0' });
   assert.equal(noDatabase.status, 1);
-  assert.match(noDatabase.stdout, /ENCRYPT_TRAFFIC=true \.\/scripts/);
+  assert.match(noDatabase.stdout, /ENCRYPT_TRAFFIC=true bash /);
   assert.doesNotMatch(noDatabase.calls, /helm upgrade/);
   const failedWait = install([], open, 'rollout status deployment');
   assert.notEqual(failedWait.status, 0);
@@ -401,10 +401,22 @@ test('refuses a protection from the environment that the kept settings do not ha
     const run = install([], { ...KEEP, ...env, STUB_VALUES: stored });
     const [name, value] = Object.entries(env)[0];
     assert.equal(run.status, 1);
-    assert.match(run.stdout, new RegExp(`KEEP_SETTINGS=false ${name}=${value} \\./scripts/install\\.sh`));
+    assert.match(run.stdout, new RegExp(`KEEP_SETTINGS=false ${name}=${value} bash .*/scripts/install\\.sh`));
     assert.doesNotMatch(run.calls, /helm upgrade/);
     // The value that is installed already changes nothing.
     const same = install([], { ...KEEP, [name]: value === 'true' ? 'false' : 'true', STUB_VALUES: stored });
     assert.equal(same.status, 0, same.stderr);
   }
+});
+
+test('never sets an install that serves HTTPS back to HTTP', () => {
+  const https = JSON.stringify({ gatewayAPI: { gateway: { create: true, listeners: [{ name: 'https', port: 443, protocol: 'HTTPS' }] } } });
+  const env = { STUB_HISTORY: 'deployed', STUB_INSTALLED: '1', STUB_VALUES: https };
+  const reset = install(['', '', '', '', ''], env);
+  assert.equal(reset.status, 1);
+  assert.match(reset.stdout, /serves HTTPS[\s\S]*Nothing was changed/);
+  assert.doesNotMatch(reset.calls, /install|apply|create|upgrade/);
+  assert.equal(install([], { ...KEEP, ...env }).status, 0);
+  // Unread values are no reason to go on either.
+  assert.equal(install(['', '', '', '', ''], env, 'get values').status, 1);
 });

@@ -204,7 +204,7 @@ wait_for_mesh() {
 refuse_other_value() {
   [ -n "$2" ] && [ "$2" != "$3" ] || return 0
   echo "Error: $1=$2, but the installed release has $3, and an upgrade that keeps all settings does not change it."
-  echo "To change it: KEEP_SETTINGS=false $1=$2 ./scripts/install.sh"
+  echo "To change it: KEEP_SETTINGS=false $1=$2 bash $0"
   echo "or, to keep the settings that you added outside this script: README, \"Traffic Between the Services\"."
   echo "Nothing was changed."
   exit 1
@@ -232,8 +232,8 @@ if [ "$INSTALLED" = "true" ]; then
       echo "The encryption between the services was not finished. This run finishes it."
       if [ -n "$(kubectl get pods --namespace "$NAMESPACE" -l "app.kubernetes.io/instance in (${RELEASE}-postgresql,${RELEASE}-redis),istio.io/dataplane-mode!=ambient" -o name)" ]; then
         echo "Error: the bundled PostgreSQL or Redis is not in the mesh. Finish with one of these:"
-        echo "  on:  KEEP_SETTINGS=false ENCRYPT_TRAFFIC=true ./scripts/install.sh"
-        echo "  off: KEEP_SETTINGS=false ENCRYPT_TRAFFIC=false ./scripts/install.sh"
+        echo "  on:  KEEP_SETTINGS=false ENCRYPT_TRAFFIC=true bash $0"
+        echo "  off: KEEP_SETTINGS=false ENCRYPT_TRAFFIC=false bash $0"
         exit 1
       fi
       wait_for_mesh
@@ -251,6 +251,14 @@ if [ "$INSTALLED" = "true" ]; then
       exit 1
     fi
     exit 0
+  fi
+  read_stored_state
+  # This script sets an HTTP listener only. An install that serves HTTPS must never fall back to it.
+  if printf '%s' "$STORED_VALUES" | grep -Eq '"protocol":"(HTTPS|TLS)"'; then
+    echo "Error: the installed release serves HTTPS, and this script would set its gateway back to HTTP."
+    echo "Run it again and keep all settings, or change single values with helm upgrade --reset-then-reuse-values."
+    echo "Nothing was changed."
+    exit 1
   fi
   echo "The script sets up everything again: settings that you added outside this script are reset."
   echo ""
