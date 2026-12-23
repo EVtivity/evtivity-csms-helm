@@ -574,6 +574,8 @@ check_https() {
     https_problem > "$WORK_DIR/problem"
     problem="$(cat "$WORK_DIR/problem")"
     tries=$((tries - 1))
+    # The rollout is over, so a range that does not fit now does not fit later either.
+    if [ "$problem" = "SECURE" ] && [ "$tries" -gt 5 ]; then tries=5; fi
     if [ -z "$problem" ] || [ "$tries" -le 0 ]; then break; fi
     sleep 5
   done
