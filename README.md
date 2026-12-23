@@ -62,7 +62,7 @@ From a checkout of this repository:
 Or from the chart package, without Git. Replace the version with the release you want:
 
 ```bash
-helm pull oci://ghcr.io/evtivity/charts/evtivity-csms --version 0.1.57 --untar
+helm pull oci://ghcr.io/evtivity/charts/evtivity-csms --version 0.1.56 --untar
 bash evtivity-csms/scripts/install.sh
 ```
 
@@ -100,7 +100,7 @@ Removes all Helm releases and the Secrets of the install script, then asks wheth
 Read the [release notes](https://github.com/EVtivity/evtivity-csms/releases) first. Then upgrade with the chart package of the version you want. This needs Helm 3.14 or later and no checkout of this repository:
 
 ```bash
-helm upgrade evtivity oci://ghcr.io/evtivity/charts/evtivity-csms --version 0.1.57 \
+helm upgrade evtivity oci://ghcr.io/evtivity/charts/evtivity-csms --version 0.1.56 \
   --namespace evtivity --reset-then-reuse-values
 ```
 

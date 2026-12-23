@@ -6,6 +6,8 @@ on:
       - main
     paths:
       - Chart.yaml
+  # By hand: publishes the chart package of the version on main when it is missing.
+  workflow_dispatch:
 
 concurrency:
   group: release-${{ github.ref }}
