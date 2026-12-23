@@ -169,10 +169,14 @@ exists() { [ -n "$(kubectl get "$1" "$2" --namespace "$NAMESPACE" --ignore-not-f
 #                       nothing is refused yet)
 #   DATABASES_OUTSIDE   the bundled database pods in use that are not in the mesh
 #   DATABASES_INSIDE    true when one of them is
-#   POLICY_ON, ROTATION_ON, REDIS_TLS_ON, HTTPS_ON   true or false
-#   MESH_STORED, POSTGRES_HOST_STORED, REDIS_HOST_STORED   values of the release
+#   POLICY_ON, ROTATION_ON   true or false
+#   REDIS_TLS_ON        true when the services connect with rediss://, whatever redisTls.enabled says
+#   DATABASE_TLS_ON     true when the database URL asks for TLS (sslmode, ssl)
+#   HTTPS_ON            true when the gateway serves HTTPS, or is not the one of this chart
+#   CHART_SECRET        the Secret with the keys and URLs: the chart's own, or secrets.existingSecret
+#   MESH_STORED, POSTGRES_HOST_STORED, REDIS_HOST_STORED, REDIS_CA_STORED, OCPP_CERT_STORED   values
 read_state() {
-  local labels policies cron outside name host pods
+  local labels policies cron protocols outside name host pods
   if ! STORED_VALUES="$(helm get values "$RELEASE" --namespace "$NAMESPACE" --all -o json | tr -d '\n')" ||
     ! labels="$(kubectl get deployment --namespace "$NAMESPACE" -l "$PART_OF" \
       -o 'jsonpath={.items[*].spec.template.metadata.labels.istio\.io/dataplane-mode}')"; then
@@ -182,18 +186,29 @@ read_state() {
   MESH_STORED="$(stored_value '"mesh":"\([a-z]*\)"')"
   POSTGRES_HOST_STORED="$(stored_value '"dependencies":{[^}]*"postgresHost":"\([^"]*\)"')"
   REDIS_HOST_STORED="$(stored_value '"dependencies":{[^}]*"redisHost":"\([^"]*\)"')"
-  REDIS_TLS_ON="$(stored_value '"redisTls":{[^}]*"enabled":\(true\)')"
-  REDIS_TLS_ON="${REDIS_TLS_ON:-false}"
-  REDIS_CA_STORED=""
-  [ "$REDIS_TLS_ON" = "false" ] || REDIS_CA_STORED="$(stored_value '"redisTls":{[^}]*"caSecret":"\([^"]*\)"')"
+  REDIS_CA_STORED="$(stored_value '"redisTls":{[^}]*"caSecret":"\([^"]*\)"')"
+  OCPP_CERT_STORED="$(stored_value '"tls":{"certSecret":"\([^"]*\)","enabled":true,"port":')"
+  CHART_SECRET="$(stored_value '"secrets":{[^}]*"existingSecret":"\([^"]*\)"')"
+  CHART_SECRET="${CHART_SECRET:-${RELEASE}-secrets}"
+  protocols="$(kubectl get gateways.gateway.networking.k8s.io "$RELEASE" --namespace "$NAMESPACE" --ignore-not-found \
+    -o 'jsonpath={.spec.listeners[*].protocol}' 2>/dev/null || true)"
   HTTPS_ON=false
-  if printf '%s' "$STORED_VALUES" | grep -Eq '"protocol":"(HTTPS|TLS)"'; then HTTPS_ON=true; fi
+  if printf '%s' "$STORED_VALUES" | grep -Eq '"protocol":"(HTTPS|TLS)"|"gateway":\{("annotations":\{[^}]*\},)?"create":false' ||
+    printf '%s' "$protocols" | grep -Eq 'HTTPS|TLS'; then HTTPS_ON=true; fi
   policies="$(kubectl get networkpolicy --namespace "$NAMESPACE" -l "$PART_OF" -o name)"
   POLICY_ON=false
   [ -z "$policies" ] || POLICY_ON=true
   cron="$(kubectl get cronjob "${RELEASE}-credential-rotation" --namespace "$NAMESPACE" --ignore-not-found -o name)"
   ROTATION_ON=false
   [ -z "$cron" ] || ROTATION_ON=true
+  REDIS_TLS_ON="$(stored_value '"redisTls":{[^}]*"enabled":\(true\)')"
+  REDIS_TLS_ON="${REDIS_TLS_ON:-false}"
+  case "$(url_in_use REDIS_URL_API)" in rediss://*) REDIS_TLS_ON=true ;; esac
+  DATABASE_TLS_ON=false
+  case "$(url_part "$(owner_url_key)" 3)" in
+    *\?*sslmode=disable* | *\?*ssl=false*) ;;
+    *\?*ssl*) DATABASE_TLS_ON=true ;;
+  esac
 
   DATABASES_OUTSIDE=""
   DATABASES_INSIDE=false
@@ -263,12 +278,16 @@ report_protection() {
   fi
 }
 
-# With credential rotation the passwords in use are in the credentials Secret, else in the chart's.
-# url_part <key, for example REDIS_URL_API> <1 user, 2 password, 3 database>.
-url_part() {
-  local secret="${RELEASE}-secrets"
+# url_in_use <key, for example REDIS_URL_API>: from the credentials Secret with credential rotation,
+# else from the chart's.
+url_in_use() {
+  local secret="${CHART_SECRET:-${RELEASE}-secrets}"
   [ "${ROTATION_ON:-false}" = "false" ] || secret="${RELEASE}-credentials"
-  secret_value "$secret" "$1" | sed -nE "s#^[a-z]+://([^:@/]*):([^@/]*)@[^/]*/?(.*)\$#\\$2#p"
+  secret_value "$secret" "$1"
+}
+# url_part <key> <1 user, 2 password, 3 database with its options>.
+url_part() {
+  url_in_use "$1" | sed -nE "s#^[a-z]+://([^:@/]*):([^@/]*)@[^/]*/?(.*)\$#\\$2#p"
 }
 owner_url_key() { if [ "${ROTATION_ON:-false}" = "true" ]; then echo MIGRATE_DATABASE_URL; else echo DATABASE_URL; fi; }
 
@@ -289,7 +308,7 @@ installed_value() {
     POSTGRES_DB) url_part "$(owner_url_key)" 3 ;;
     REDIS_PASSWORD) secret_value "${RELEASE}-redis" redis-password ;;
     REDIS_*_PASSWORD) value="${1#REDIS_}"; url_part "REDIS_URL_${value%_PASSWORD}" 2 ;;
-    JWT_SECRET | SETTINGS_ENCRYPTION_KEY) secret_value "${RELEASE}-secrets" "$1" ;;
+    JWT_SECRET | SETTINGS_ENCRYPTION_KEY) secret_value "$CHART_SECRET" "$1" ;;
     GRAFANA_ADMIN_PASSWORD) secret_value "${RELEASE}-grafana" admin-password ;;
   esac
 }
@@ -347,7 +366,8 @@ if [ "$INSTALLED" = "true" ]; then
   read_state
   # This script sets an HTTP listener only. An install that serves HTTPS must never fall back to it.
   if [ "$HTTPS_ON" = "true" ]; then
-    echo "Error: the installed release serves HTTPS, and this script would set its gateway back to HTTP."
+    echo "Error: the installed release serves HTTPS or uses a Gateway of your own, and this script would set up"
+    echo "its own gateway with HTTP."
     echo "Run it again and keep all settings, or change single values with helm upgrade --reset-then-reuse-values."
     echo "Nothing was changed."
     exit 1
@@ -358,6 +378,7 @@ fi
 
 if [ "$INSTALLED" = "false" ]; then
   MESH_STATE=off POLICY_ON=false ROTATION_ON=false REDIS_TLS_ON=false REDIS_CA_STORED="" DATABASES_INSIDE=false
+  DATABASE_TLS_ON=false OCPP_CERT_STORED="" CHART_SECRET="${RELEASE}-secrets"
   POSTGRES_HOST_STORED="${RELEASE}-postgresql" REDIS_HOST_STORED="${RELEASE}-redis-master"
 fi
 if [ "$ROTATION_ON" = "true" ]; then
@@ -377,8 +398,8 @@ fi
 
 POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-}"
 REDIS_PASSWORD="${REDIS_PASSWORD:-$(stored_or_new "${RELEASE}-redis" redis-password)}"
-JWT_SECRET="${JWT_SECRET:-$(stored_or_new "${RELEASE}-secrets" JWT_SECRET)}"
-SETTINGS_ENCRYPTION_KEY="${SETTINGS_ENCRYPTION_KEY:-$(stored_or_new "${RELEASE}-secrets" SETTINGS_ENCRYPTION_KEY)}"
+JWT_SECRET="${JWT_SECRET:-$(stored_or_new "$CHART_SECRET" JWT_SECRET)}"
+SETTINGS_ENCRYPTION_KEY="${SETTINGS_ENCRYPTION_KEY:-$(stored_or_new "$CHART_SECRET" SETTINGS_ENCRYPTION_KEY)}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-$(generate_secret)}"
 GRAFANA_ADMIN_PASSWORD="${GRAFANA_ADMIN_PASSWORD:-$(stored_or_new "${RELEASE}-grafana" admin-password)}"
 
@@ -540,6 +561,10 @@ fi
 # certificate is not from a public CA.
 if [ -z "${REDIS_TLS:-}" ] && [ "$INSTALL_REDIS" = "true" ]; then
   REDIS_TLS="$(ask_yes_no "Serve the bundled Redis over TLS?" "$([ "$REDIS_TLS_ON" = "true" ] && echo y || echo n)")"
+  if [ "$REDIS_TLS" = "false" ] && [ "$REDIS_TLS_ON" = "true" ]; then
+    REDIS_TLS=""
+    if confirm_off "TLS to Redis" REDIS_TLS; then REDIS_TLS=false; else REDIS_TLS=true; fi
+  fi
 fi
 REDIS_TLS="${REDIS_TLS:-$REDIS_TLS_ON}"
 REDIS_TLS_SECRET="${RELEASE}-redis-tls"
@@ -573,9 +598,26 @@ elif [ -z "$POSTGRES_HOST" ]; then
   read -r -p "PostgreSQL user [$POSTGRES_USER]: " answer
   POSTGRES_USER="${answer:-$POSTGRES_USER}"
 fi
+# in_use <host> <host of the release>: a working install already connects there, so its passwords are known.
+in_use() { [ "$INSTALLED" = "true" ] && [ "$1" = "$2" ]; }
+if [ -z "$POSTGRES_PASSWORD" ] && in_use "$POSTGRES_HOST" "$POSTGRES_HOST_STORED"; then
+  POSTGRES_PASSWORD="$(installed_value POSTGRES_PASSWORD)"
+fi
 if [ -z "$POSTGRES_PASSWORD" ]; then
   read -r -s -p "Password of PostgreSQL user '$POSTGRES_USER': " POSTGRES_PASSWORD
   echo ""
+fi
+# The connection options of the URL in use (sslmode) stay, unless POSTGRES_DB names its own.
+if [ "$DATABASE_TLS_ON" = "true" ]; then
+  if [ "$INSTALL_POSTGRES" = "true" ]; then
+    echo "Error: the services connect to PostgreSQL with TLS, which the bundled PostgreSQL does not serve."
+    echo "Keep your PostgreSQL, or change the URL with helm upgrade first. Nothing was changed."
+    exit 1
+  fi
+  case "$POSTGRES_DB" in
+    *\?*) ;;
+    *) options="$(url_part "$(owner_url_key)" 3)"; POSTGRES_DB="${POSTGRES_DB}?${options#*\?}" ;;
+  esac
 fi
 DATABASE_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}"
 
@@ -617,8 +659,17 @@ fi
 # OCPP_TLS_IPS: comma-separated IP addresses (e.g. the TLS LoadBalancer IP).
 # The in-cluster OCPP Service names (used by the simulator) are always added.
 # With neither set, a second run keeps the certificate of the first one.
+# A certificate of your own (ocpp.tls.certSecret) stays the same way.
+OCPP_TLS_SECRET="${RELEASE}-ocpp-tls"
+CSS_TLS_SECRET="${RELEASE}-css-tls"
+CSS_TLS=true
 KEEP_OCPP_TLS=false
-if [ -z "${OCPP_TLS_HOSTS:-}${OCPP_TLS_IPS:-}" ] &&
+if [ -z "${OCPP_TLS_HOSTS:-}${OCPP_TLS_IPS:-}" ] && [ "${OCPP_CERT_STORED:-$OCPP_TLS_SECRET}" != "$OCPP_TLS_SECRET" ]; then
+  KEEP_OCPP_TLS=true
+  OCPP_TLS_SECRET="$OCPP_CERT_STORED"
+  # The client certificate of the simulator is made with ours, so it may not exist.
+  kubectl get secret "$CSS_TLS_SECRET" --namespace "$NAMESPACE" > /dev/null 2>&1 || CSS_TLS=false
+elif [ -z "${OCPP_TLS_HOSTS:-}${OCPP_TLS_IPS:-}" ] &&
   kubectl get secret "${RELEASE}-ocpp-tls" "${RELEASE}-css-tls" --namespace "$NAMESPACE" > /dev/null 2>&1; then
   KEEP_OCPP_TLS=true
 fi
@@ -661,7 +712,9 @@ done
 # their passwords, or set REDIS_<USER>_PASSWORD.
 for user in $REDIS_ACL_USERS; do
   var="REDIS_$(echo "$user" | tr '[:lower:]' '[:upper:]')_PASSWORD"
-  if [ -z "${!var:-}" ] && [ "$INSTALL_REDIS" = "true" ]; then printf -v "$var" '%s' "$(installed_value "$var")"; fi
+  if [ -z "${!var:-}" ] && { [ "$INSTALL_REDIS" = "true" ] || in_use "$REDIS_HOST" "$REDIS_HOST_STORED"; }; then
+    printf -v "$var" '%s' "$(installed_value "$var")"
+  fi
   if [ -z "${!var:-}" ]; then
     if [ "$INSTALL_REDIS" = "true" ]; then
       printf -v "$var" '%s' "$(generate_secret)"
@@ -898,8 +951,6 @@ else
 fi
 
 # --- Generate OCPP mTLS and CSS Client Certificates ---
-OCPP_TLS_SECRET="${RELEASE}-ocpp-tls"
-CSS_TLS_SECRET="${RELEASE}-css-tls"
 CERT_DIR="$WORK_DIR/certs"
 mkdir -p "$CERT_DIR"
 
@@ -1020,7 +1071,7 @@ install_csms() {
     --set ocpp.tls.enabled=true \
     --set ocpp.tls.certSecret="$OCPP_TLS_SECRET" \
     --set css.enabled=true \
-    --set css.tls.enabled=true \
+    --set css.tls.enabled="$CSS_TLS" \
     --set css.tls.certSecret="$CSS_TLS_SECRET" \
     --set monitoring.enabled="$MONITORING_ENABLED" \
     --set monitoring.grafana.adminPassword="$GRAFANA_ADMIN_PASSWORD" \

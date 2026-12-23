@@ -23,7 +23,7 @@ const AMBIENT_ISTIO = { STUB_ISTIOD: 'deployment/istiod', STUB_AMBIENT_ENV: 'tru
  * What the stub cluster holds, one file per entry. The stub helm changes it as the real one would,
  * so a test can stop a run halfway and start the next one on the result.
  */
-const RUNNING = { history: 'deployed', mesh: 'none', mode: 'none', stored: 'none', policies: 'false', rotation: 'false', postgresql: 'none', redis: 'none', memory: '192Mi', tls: 'false', listener: 'HTTP', oldpods: '0' };
+const RUNNING = { history: 'deployed', mesh: 'none', mode: 'none', stored: 'none', policies: 'false', rotation: 'false', postgresql: 'none', redis: 'none', memory: '192Mi', tls: 'false', listener: 'HTTP', oldpods: '0', scheme: 'redis', options: '', secret: 'evtivity-secrets', gateway: 'true', certificate: 'evtivity-ocpp-tls' };
 const FRESH = { ...RUNNING, history: 'none', memory: 'none' };
 const ENCRYPTED = { ...RUNNING, mesh: 'ambient', mode: 'STRICT', stored: 'ambient', postgresql: 'ambient', redis: 'ambient', memory: '768Mi' };
 
@@ -35,17 +35,19 @@ installed() { [ "$(has history)" != none ]; }
 case "$tool $*" in
   *"$STUB_FAIL"*) echo "the cluster said no"; exit 1 ;;
   "kubectl get gatewayclass eg"*) exit 1 ;;
+  "kubectl get gateways.gateway"*) echo "$STUB_PROTOCOLS" ;;
   "kubectl get secret evtivity-redis-tls"*) installed || exit 1 ;;
   "kubectl get secret evtivity-ocpp-tls evtivity-css-tls"*) installed || exit 1 ;;
   "kubectl get secret evtivity-ocpp-tls --namespace"*) printf '%s' "$STUB_CERTIFICATE" ;;
   "kubectl get secret evtivity-credentials"*rotation-phase*) printf '%s' "$STUB_PHASE" ;;
   "kubectl get secret"*)
     installed || exit 0
+    case "$*" in *"secret evtivity-credentials"* | *"secret $(has secret) "* | *"secret evtivity-postgresql"* | *"secret evtivity-redis "* | *"secret evtivity-grafana"*) ;; *) exit 1 ;; esac
     key=$(echo "$*" | sed 's/.*data.\\([A-Za-z_-]*\\).*/\\1/'); when=stored
     case "$*" in *"secret evtivity-credentials"*) when=rotated ;; esac
     case "$key" in
-      REDIS_URL_*) printf 'redis://x:%s-%s@evtivity-redis-master:6379' "$when" "$key" ;;
-      *DATABASE_URL) printf 'postgres://evtivity:%s-owner@evtivity-postgresql:5432/evtivity' "$when" ;;
+      REDIS_URL_*) printf '%s://x:%s-%s@evtivity-redis-master:6379' "$(has scheme)" "$when" "$key" ;;
+      *DATABASE_URL) printf 'postgres://evtivity:%s-owner@evtivity-postgresql:5432/evtivity%s' "$when" "$(has options)" ;;
       *) printf '%s-of-the-first-run-0123456789ab' "$key" ;;
     esac | base64 ;;
   "kubectl get deployment --namespace evtivity"*dataplane-mode*) [ "$(has mesh)" != ambient ] || echo "ambient ambient" ;;
@@ -83,8 +85,8 @@ case "$tool $*" in
   "helm uninstall evtivity "*) echo none > "$STUB_DIR/history" ;;
   "helm get values evtivity-redis"*) printf 'password: %s\\n' "\${STUB_REDIS_VALUES:-stored-REDIS_URL_API}" ;;
   "helm get values"*)
-    printf '{"css":{"env":{"mode":"standby"}},"dependencies":{"postgresHost":"%s","postgresPort":5432,"redisHost":"%s","redisPort":6379},"gatewayAPI":{"gateway":{"listeners":[{"port":1,"protocol":"%s"}]}},"istio":{"enabled":true,"mesh":"%s","peerAuthentication":{"mode":"STRICT"}},"redisTls":{"caKey":"ca.crt","caSecret":"evtivity-redis-tls","enabled":%s}}\\n' \\
-      "\${STUB_POSTGRES:-evtivity-postgresql}" "\${STUB_REDIS:-evtivity-redis-master}" "$(has listener)" "$(has stored)" "$(has tls)" ;;
+    printf '{"css":{"env":{"mode":"standby"}},"dependencies":{"postgresHost":"%s","postgresPort":5432,"redisHost":"%s","redisPort":6379},"gatewayAPI":{"gateway":{"annotations":{},"create":%s,"listeners":[{"port":1,"protocol":"%s"}]}},"istio":{"enabled":true,"mesh":"%s","peerAuthentication":{"mode":"STRICT"}},"ocpp":{"tls":{"certSecret":"%s","enabled":true,"port":8443}},"redisTls":{"caKey":"ca.crt","caSecret":"evtivity-redis-tls","enabled":%s},"secrets":{"create":true,"databaseUrl":"","existingSecret":"%s","redisUrls":{}}}\\n' \\
+      "\${STUB_POSTGRES:-evtivity-postgresql}" "\${STUB_REDIS:-evtivity-redis-master}" "$(has gateway)" "$(has listener)" "$(has stored)" "$(has certificate)" "$(has tls)" "$(has secret | sed 's/^evtivity-secrets$//')" ;;
   "helm upgrade --install evtivity-postgresql"* | "helm upgrade --install evtivity-redis"*)
     name=\${3#evtivity-}; label=none
     case "$*" in *dataplane-mode=ambient*) label=ambient ;; esac
@@ -597,7 +599,69 @@ test('an upgrade that keeps the settings refuses every variable it would not app
   assert.equal(install([], { ...KEEP, ...same }, RUNNING).status, 0);
 });
 
+test('a full run keeps TLS to Redis, wherever the installed release says it', () => {
+  const run = (answers, cluster, env = {}) => install(answers, env, { ...RUNNING, ...cluster });
+  // redisTls.enabled is missing: only the URL in use tells, in each Secret it can be in.
+  for (const [cluster, password] of [
+    [{ scheme: 'rediss' }, 'stored'],
+    [{ scheme: 'rediss', secret: 'my-secret' }, 'stored'],
+    [{ scheme: 'rediss', rotation: 'true' }, 'rotated'],
+  ]) {
+    const kept = run(['', '', '', '', ''], cluster);
+    assert.equal(kept.status, 0, kept.stderr);
+    assert.match(kept.release, new RegExp(`redisUrls\\.api=rediss://api:${password}-REDIS_URL_API@`));
+    assert.match(kept.release, /redisTls\.enabled=true/);
+    // A plain no is not enough.
+    assert.match(run(['', '', '', 'n', '', ''], cluster).release, /redisUrls\.api=rediss:/);
+    assert.match(run(['', '', '', 'n', 'turn off', ''], cluster).release, /redisUrls\.api=redis:/);
+    assert.match(run(['', '', '', ''], cluster, { REDIS_TLS: 'false' }).release, /redisUrls\.api=redis:/);
+    const keep = install([], { ...KEEP, REDIS_TLS: 'false' }, { ...RUNNING, ...cluster });
+    assert.match(keep.stdout, /REDIS_TLS is set to a value/);
+  }
+  // The same for an external Redis, which has no question. Its passwords are known.
+  const external = install(['', '', ''], { REDIS_HOST: 'cache.example.com', STUB_REDIS: 'cache.example.com' }, { ...RUNNING, scheme: 'rediss' });
+  assert.equal(external.status, 0, external.stderr);
+  assert.match(external.release, /redisUrls\.api=rediss:\/\/api:stored-REDIS_URL_API@cache\.example\.com/);
+});
+
+test('a full run keeps the keys and the database TLS of the installed release', () => {
+  // The keys of secrets.existingSecret: other ones could not read the stored settings.
+  const own = install(['', '', '', '', ''], {}, { ...RUNNING, secret: 'my-secret' });
+  assert.match(own.release, /settingsEncryptionKey=SETTINGS_ENCRYPTION_KEY-of-the-first-run/);
+
+  const env = { POSTGRES_HOST: 'db.example.com', STUB_POSTGRES: 'db.example.com' };
+  for (const options of ['?sslmode=require', '?ssl=true']) {
+    const kept = install(['', '', '', ''], env, { ...RUNNING, options });
+    assert.equal(kept.status, 0, kept.stderr);
+    assert.ok(kept.release.includes(`databaseUrl=postgres://evtivity:stored-owner@db.example.com:5432/evtivity${options} `));
+    const bundled = install(['', '', '', '', ''], {}, { ...RUNNING, options });
+    assert.equal(bundled.status, 1);
+    assert.match(bundled.stdout, /with TLS, which the bundled PostgreSQL does not serve/);
+    assert.doesNotMatch(bundled.calls, CHANGES);
+  }
+  const explicit = install(['', '', '', ''], { ...env, POSTGRES_DB: 'evtivity?sslmode=disable' }, { ...RUNNING, options: '?sslmode=require' });
+  assert.match(explicit.release, /\/evtivity\?sslmode=disable /);
+});
+
+test('a full run keeps an OCPP certificate of the user', () => {
+  const own = { ...RUNNING, certificate: 'my-ocpp-tls-secret' };
+  const kept = install(['', '', '', '', ''], {}, own);
+  assert.equal(kept.status, 0, kept.stderr);
+  assert.match(kept.release, /ocpp\.tls\.certSecret=my-ocpp-tls-secret /);
+  assert.doesNotMatch(kept.calls, /(create|delete) secret (generic )?(evtivity-(ocpp|css)-tls|my-ocpp)/);
+  // A new one goes under our own name and leaves theirs alone.
+  const renewed = install(['', '', '', '', ''], { OCPP_TLS_HOSTS: 'ocpp.example.com' }, own);
+  assert.match(renewed.release, /ocpp\.tls\.certSecret=evtivity-ocpp-tls /);
+  assert.doesNotMatch(renewed.calls, /(create|delete) secret (generic )?my-ocpp/);
+});
+
 test('never sets an install that serves HTTPS back to HTTP', () => {
+  // A Gateway of the user may serve HTTPS, and this script would replace it.
+  const shared = install(['', '', '', '', ''], {}, { ...RUNNING, gateway: 'false' });
+  assert.equal(shared.status, 1);
+  assert.match(shared.stdout, /a Gateway of your own/);
+  // Added to the running Gateway by hand, in no value.
+  assert.equal(install(['', '', '', '', ''], { STUB_PROTOCOLS: 'HTTP HTTPS' }, RUNNING).status, 1);
   const https = { ...RUNNING, listener: 'HTTPS' };
   const reset = install(['', '', '', '', ''], {}, https);
   assert.equal(reset.status, 1);
