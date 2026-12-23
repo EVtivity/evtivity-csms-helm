@@ -544,7 +544,8 @@ The script never changes an Istio it finds. It stops when the ambient parts are 
 
 ```bash
 CHARTS="--repo https://blob.istio.io/istio-release/charts --version <your version> -n istio-system --wait"
-helm upgrade istiod istiod $CHARTS --reuse-values --set profile=ambient
+helm upgrade istiod istiod $CHARTS --reuse-values --set profile=ambient \
+  --set gateways.seccompProfile.type=RuntimeDefault
 helm install istio-cni cni $CHARTS --set profile=ambient
 helm install ztunnel ztunnel $CHARTS
 kubectl rollout restart deployment -n evtivity -l gateway.istio.io/managed
@@ -598,7 +599,7 @@ Grafana provisions Prometheus and Loki datasources with pre-built dashboards (sy
 
 ### Pod Security
 
-Every workload runs as a non-root user with a read-only root filesystem, `RuntimeDefault` seccomp, no privilege escalation and all capabilities dropped, so the namespace can enforce the Pod Security `restricted` profile. Each pod gets an `emptyDir` on `/tmp` (and Grafana on `/var/log/grafana`). The node images run as UID 1000, the CSMS and portal (`nginx-unprivileged`) as 101, Grafana 472, Prometheus 65534, Loki 10001, Alloy 473.
+Every workload runs as a non-root user with a read-only root filesystem, `RuntimeDefault` seccomp, no privilege escalation and all capabilities dropped, so the namespace can enforce the Pod Security `restricted` profile. Each pod gets an `emptyDir` on `/tmp` (and Grafana on `/var/log/grafana`). The node images run as UID 1000, the CSMS and portal (`nginx-unprivileged`) as 101, Grafana 472, Prometheus 65534, Loki 10001, Alloy 473. With Istio the gateway pod runs in the same namespace and meets the profile once istiod has `gateways.seccompProfile.type=RuntimeDefault`. The install script sets it for a new Istio.
 
 No pod mounts a Kubernetes service account token unless it calls the Kubernetes API. Every pod sets `automountServiceAccountToken: false`, except Alloy (pod discovery and log tailing), the credentials init and Redis ACL sync hooks and the credential rotation CronJob, which run as their own ServiceAccount with a Role or ClusterRole and opt in on their pod spec. The chart ServiceAccounts set `automountServiceAccountToken: false`. The chart CI check `scripts/render-checks.mjs` fails on a pod without the setting.
 

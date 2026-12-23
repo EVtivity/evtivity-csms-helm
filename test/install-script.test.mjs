@@ -199,6 +199,7 @@ test('encrypts nothing with the default answers', () => {
   assert.match(run.release, /istio\.enabled=true .*istio\.mesh=none .*networkPolicy\.enabled=false /);
   assert.doesNotMatch(run.calls, /istio-cni cni|ztunnel ztunnel|profile=ambient|primary\.(pod|network)|networkPolicy\.enabled=true/);
   assert.match(run.calls, /install istiod istiod .*--version 1\.32\.2 /);
+  assert.match(run.calls, /install istiod istiod .*gateways\.seccompProfile\.type=RuntimeDefault/);
 });
 
 test('installs the ambient parts and puts the databases into the mesh', () => {

@@ -350,6 +350,29 @@ busybox:1.37@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013
 {{- end }}
 
 {{/*
+The command that waits for PostgreSQL or Redis: until the port accepts a connection. In the ambient
+mesh ztunnel accepts it at once, also while the server is down, so there the bundled servers must
+answer: PostgreSQL to an SSLRequest, Redis to PING, Redis with TLS to a broken handshake (an alert).
+Usage: command: {{ include "evtivity-csms.waitCommand" (dict "context" . "name" "postgres") }}
+*/}}
+{{- define "evtivity-csms.waitCommand" -}}
+{{- $d := .context.Values.dependencies -}}
+{{- $address := printf "%v %v" (get $d (printf "%sHost" .name)) (get $d (printf "%sPort" .name)) -}}
+{{- $ready := printf "nc -z %s" $address -}}
+{{- $component := ternary "postgresql" "redis" (eq .name "postgres") -}}
+{{- if and (include "evtivity-csms.mesh" .context) (get (include "evtivity-csms.activeComponents" .context | fromYaml) $component) -}}
+{{- $hello := `PING\r\n` -}}
+{{- if eq .name "postgres" -}}
+{{- $hello = `\000\000\000\010\004\322\026\057` -}}
+{{- else if .context.Values.redisTls.enabled -}}
+{{- $hello = `\026\003\001\000\005\001\000\000\001\377` -}}
+{{- end -}}
+{{- $ready = printf "printf '%s' | nc -w 3 %s 2> /dev/null | grep -q ." $hello $address -}}
+{{- end -}}
+{{- list "sh" "-c" (printf "until %s; do echo \"waiting for %s...\"; sleep 2; done" $ready .name) | toJson -}}
+{{- end }}
+
+{{/*
 Init containers that wait for PostgreSQL and Redis to be ready.
 Uses dependencies.postgresHost/redisHost from values.yaml.
 */}}
@@ -358,12 +381,12 @@ Uses dependencies.postgresHost/redisHost from values.yaml.
   image: {{ include "evtivity-csms.initImage" . }}
   securityContext:
     {{- include "evtivity-csms.containerSecurityContext" . | nindent 4 }}
-  command: ['sh', '-c', 'until nc -z {{ .Values.dependencies.postgresHost }} {{ .Values.dependencies.postgresPort }}; do echo "waiting for postgres..."; sleep 2; done']
+  command: {{ include "evtivity-csms.waitCommand" (dict "context" . "name" "postgres") }}
 - name: wait-for-redis
   image: {{ include "evtivity-csms.initImage" . }}
   securityContext:
     {{- include "evtivity-csms.containerSecurityContext" . | nindent 4 }}
-  command: ['sh', '-c', 'until nc -z {{ .Values.dependencies.redisHost }} {{ .Values.dependencies.redisPort }}; do echo "waiting for redis..."; sleep 2; done']
+  command: {{ include "evtivity-csms.waitCommand" (dict "context" . "name" "redis") }}
 {{- end }}
 
 {{/*

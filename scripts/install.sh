@@ -545,7 +545,8 @@ if [ "$GATEWAY_CLASS" = "istio" ]; then
       [ -z "$platform" ] || ISTIO_ARGS+=(--set "global.platform=$platform")
     fi
     quiet helm install istio-base base "${ISTIO_ARGS[@]}" --create-namespace
-    quiet helm install istiod istiod "${ISTIO_ARGS[@]}"
+    # The gateway pod runs in our namespace, which may enforce the Pod Security profile restricted.
+    quiet helm install istiod istiod "${ISTIO_ARGS[@]}" --set gateways.seccompProfile.type=RuntimeDefault
     if [ "$MESH" = "ambient" ]; then
       quiet helm install istio-cni cni "${ISTIO_ARGS[@]}"
       quiet helm install ztunnel ztunnel "${ISTIO_ARGS[@]}"

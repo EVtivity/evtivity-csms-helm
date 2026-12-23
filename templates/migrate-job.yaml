@@ -67,7 +67,7 @@ spec:
           image: {{ include "evtivity-csms.initImage" . }}
           securityContext:
             {{- include "evtivity-csms.containerSecurityContext" . | nindent 12 }}
-          command: ['sh', '-c', 'until nc -z {{ .Values.dependencies.postgresHost }} {{ .Values.dependencies.postgresPort }}; do echo "waiting for postgres..."; sleep 2; done']
+          command: {{ include "evtivity-csms.waitCommand" (dict "context" . "name" "postgres") }}
       containers:
         - name: migrate
           image: {{ include "evtivity-csms.image" (dict "context" . "component" "migrate" "values" .Values.migrate) }}

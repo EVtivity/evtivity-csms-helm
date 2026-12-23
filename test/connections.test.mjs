@@ -2,8 +2,9 @@
 // istio.mesh=ambient and the NetworkPolicies of networkPolicy.enabled, both from the helper
 // evtivity-csms.connections.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -351,4 +352,46 @@ test('refuses to turn the encryption on or off in one step', (t) => {
   assert.equal(upgrade(istio, on('PERMISSIVE')).status, 0);
   // An install of an earlier release has a STRICT PeerAuthentication, but no pod in the mesh.
   assert.equal(upgrade(istio, { ...on('STRICT'), Deployment: deployment({}) }).status, 0);
+});
+
+// Runs the rendered wait commands against small servers, with nc and sh of this machine.
+test('in the mesh a pod waits until the bundled databases answer', async () => {
+  const waits = (values) =>
+    pods(render({ ...EVERYTHING, ...values })).flatMap(([d, p]) =>
+      (p.spec.initContainers ?? []).map((c) => [`${d.metadata.name} ${c.name}`, c.command[2]]));
+  const open = /^until nc -z t-(postgresql 5432|redis-master 6379); do echo "waiting for (postgres|redis)\.\.\."; sleep 2; done$/;
+  for (const [name, command] of waits({})) assert.match(command, open, name);
+  // An external server keeps the plain check: nothing says how it answers.
+  const external = waits({ ...MESH, 'dependencies.postgresHost': 'db.example.com', 'dependencies.redisHost': 'cache.example.com' });
+  for (const [, command] of external) assert.match(command, /^until nc -z /);
+
+  const inMesh = waits(MESH);
+  assert.equal(inMesh.length, 14);
+  const command = (name, values = {}) => waits({ ...MESH, ...values }).find(([n]) => n === `t-api wait-for-${name}`)[1];
+  const rediss = Object.fromEntries(['api', 'ocpp', 'ocpi', 'worker', 'css'].map((u) => [`secrets.redisUrls.${u}`, `rediss://${u}:p@r:6379`]));
+  const hellos = {
+    postgres: [command('postgres'), Buffer.from([0, 0, 0, 8, 4, 210, 22, 47])],
+    redis: [command('redis'), Buffer.from('PING\r\n')],
+    tls: [command('redis', { 'redisTls.enabled': true, 'redisTls.caSecret': 'ca', ...rediss }), Buffer.from('160301000501000001ff', 'hex')],
+  };
+  for (const [name, [text, hello]] of Object.entries(hellos)) {
+    const check = /^until (.*); do echo/.exec(text)[1];
+    for (const answers of [true, false]) {
+      let received = Buffer.alloc(0);
+      const server = createServer({ allowHalfOpen: true }, (socket) => {
+        socket.on('data', (data) => {
+          received = Buffer.concat([received, data]);
+          socket.end(answers ? 'N' : undefined);
+        });
+        socket.on('end', () => socket.end());
+        socket.on('error', () => {});
+      });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const local = check.replace(/t-(postgresql 5432|redis-master 6379)/, `127.0.0.1 ${server.address().port}`);
+      const status = await new Promise((resolve) => spawn('sh', ['-c', local]).on('close', resolve));
+      server.close();
+      assert.deepEqual(received, hello, name);
+      assert.equal(status === 0, answers, name);
+    }
+  }
 });
