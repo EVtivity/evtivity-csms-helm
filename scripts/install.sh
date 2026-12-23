@@ -4,24 +4,26 @@ set -euo pipefail
 RELEASE="evtivity"
 NAMESPACE="evtivity"
 CHART_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=SCRIPTDIR/lib.sh
+source "$CHART_DIR/scripts/lib.sh"
+for variable in KEEP_SETTINGS ENCRYPT_TRAFFIC NETWORK_POLICY CREDENTIAL_ROTATION REDIS_TLS CSMS_WAIT; do
+  yes_no_variable "$variable"
+done
 
 generate_secret() {
   openssl rand -base64 32 | tr -d '/+=' | cut -c1-32
 }
 
+# secret_value <secret> <key>: the decoded value, or nothing.
+secret_value() {
+  kubectl get secret "$1" --namespace "$NAMESPACE" -o "jsonpath={.data.$2}" 2>/dev/null | base64 --decode 2>/dev/null || true
+}
 # A value of an earlier install, else a new one: a second run must keep the settings key, which the
-# stored credentials need, and the password the database volume was created with.
+# stored credentials need, and the passwords that the databases and the running pods use.
 stored_or_new() {
   local value
-  value="$(kubectl get secret "$1" --namespace "$NAMESPACE" -o "jsonpath={.data.$2}" 2>/dev/null | base64 --decode 2>/dev/null || true)"
+  value="$(secret_value "$1" "$2")"
   if [ -n "$value" ]; then printf '%s' "$value"; else generate_secret; fi
-}
-
-# ask_yes_no <question> <default y or n>: true or false.
-ask_yes_no() {
-  local answer
-  read -r -p "$1 (y/n) [$2]: " answer
-  if [ "${answer:-$2}" = "y" ]; then echo true; else echo false; fi
 }
 
 # Runs an install step without its output and shows the output when the step fails.
@@ -34,33 +36,6 @@ quiet() {
     exit 1
   fi
 }
-
-POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-}"
-REDIS_PASSWORD="${REDIS_PASSWORD:-$(generate_secret)}"
-JWT_SECRET="${JWT_SECRET:-$(stored_or_new "${RELEASE}-secrets" JWT_SECRET)}"
-SETTINGS_ENCRYPTION_KEY="${SETTINGS_ENCRYPTION_KEY:-$(stored_or_new "${RELEASE}-secrets" SETTINGS_ENCRYPTION_KEY)}"
-ADMIN_PASSWORD="${ADMIN_PASSWORD:-$(generate_secret)}"
-GRAFANA_ADMIN_PASSWORD="${GRAFANA_ADMIN_PASSWORD:-$(stored_or_new "${RELEASE}-grafana" admin-password)}"
-
-POSTGRES_HOST="${POSTGRES_HOST:-}"
-POSTGRES_PORT="${POSTGRES_PORT:-5432}"
-POSTGRES_DB="${POSTGRES_DB:-evtivity}"
-POSTGRES_USER="${POSTGRES_USER:-evtivity}"
-REDIS_HOST="${REDIS_HOST:-}"
-REDIS_PORT="${REDIS_PORT:-6379}"
-
-# Bitnami chart versions of the bundled PostgreSQL and Redis, tested with this
-# chart. Redis 25.5.3 is the newest chart before 27 (no 26 was published). From
-# 27.0.0 through 28.3.1 the chart mounts the ACL Secret <release>-redis-acl as a
-# subPath file (mounted-etc/users.acl) inside the read-only ConfigMap volume
-# mounted at mounted-etc, and the Redis container fails to start ("not a
-# directory") when auth.acl.users is set.
-POSTGRES_CHART_VERSION="${POSTGRES_CHART_VERSION:-18.12.4}"
-REDIS_CHART_VERSION="${REDIS_CHART_VERSION:-25.5.3}"
-
-# Istio version for a cluster without Istio, tested with this chart. Not older than 1.32.2, the
-# first 1.32 release without known vulnerabilities.
-ISTIO_VERSION="${ISTIO_VERSION:-1.32.2}"
 
 # Each service connects to Redis as its own ACL user. Users, keys, channels and
 # commands are in redis/acl-rules.conf. REDIS_PASSWORD stays the password of the
@@ -174,30 +149,82 @@ installed_version() {
     -o 'jsonpath={.items[0].metadata.labels.app\.kubernetes\.io/version}' 2>/dev/null || true
 }
 
+# in_cluster_host <host> <service>: the host is that Service of our namespace, under any of its names.
+in_cluster_host() {
+  case "$1" in
+    "$2" | "$2.$NAMESPACE" | "$2.$NAMESPACE.svc" | "$2.$NAMESPACE.svc.cluster.local") return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # One value of the newest revision, chart defaults included: stored_value <pattern in compact JSON>.
 stored_value() {
   printf '%s' "$STORED_VALUES" | sed -n "s/.*$1.*/\\1/p"
 }
-# Sets MESH_STORED, MODE_STORED and POLICY_STORED. Stops when Helm cannot read the values.
-read_stored_state() {
-  if ! STORED_VALUES="$(helm get values "$RELEASE" --namespace "$NAMESPACE" --all -o json | tr -d '\n')"; then
-    echo "Error: could not read the settings of the installed release."
+exists() { [ -n "$(kubectl get "$1" "$2" --namespace "$NAMESPACE" --ignore-not-found -o name 2>/dev/null)" ]; }
+
+# read_state: what is true in the cluster, for every decision and every message below. What was asked
+# for or stored may never have happened. Stops when it cannot read. Sets
+#   MESH_STATE          off; on; open (begun: a pod or a bundled database is still outside the mesh, or
+#                       nothing is refused yet)
+#   DATABASES_OUTSIDE   the bundled database pods in use that are not in the mesh
+#   DATABASES_INSIDE    true when one of them is
+#   POLICY_ON, ROTATION_ON, REDIS_TLS_ON, HTTPS_ON   true or false
+#   MESH_STORED, POSTGRES_HOST_STORED, REDIS_HOST_STORED   values of the release
+read_state() {
+  local labels policies cron outside name host pods
+  if ! STORED_VALUES="$(helm get values "$RELEASE" --namespace "$NAMESPACE" --all -o json | tr -d '\n')" ||
+    ! labels="$(kubectl get deployment --namespace "$NAMESPACE" -l "$PART_OF" \
+      -o 'jsonpath={.items[*].spec.template.metadata.labels.istio\.io/dataplane-mode}')"; then
+    echo "Error: could not read the state of the installed release. Nothing was changed."
     exit 1
   fi
   MESH_STORED="$(stored_value '"mesh":"\([a-z]*\)"')"
-  MODE_STORED="$(stored_value '"peerAuthentication":{"mode":"\([A-Z]*\)"')"
-  POLICY_STORED="$(stored_value '"networkPolicy":{"enabled":\(true\)')"
+  POSTGRES_HOST_STORED="$(stored_value '"dependencies":{[^}]*"postgresHost":"\([^"]*\)"')"
+  REDIS_HOST_STORED="$(stored_value '"dependencies":{[^}]*"redisHost":"\([^"]*\)"')"
+  REDIS_TLS_ON="$(stored_value '"redisTls":{[^}]*"enabled":\(true\)')"
+  REDIS_TLS_ON="${REDIS_TLS_ON:-false}"
+  REDIS_CA_STORED=""
+  [ "$REDIS_TLS_ON" = "false" ] || REDIS_CA_STORED="$(stored_value '"redisTls":{[^}]*"caSecret":"\([^"]*\)"')"
+  HTTPS_ON=false
+  if printf '%s' "$STORED_VALUES" | grep -Eq '"protocol":"(HTTPS|TLS)"'; then HTTPS_ON=true; fi
+  policies="$(kubectl get networkpolicy --namespace "$NAMESPACE" -l "$PART_OF" -o name)"
+  POLICY_ON=false
+  [ -z "$policies" ] || POLICY_ON=true
+  cron="$(kubectl get cronjob "${RELEASE}-credential-rotation" --namespace "$NAMESPACE" --ignore-not-found -o name)"
+  ROTATION_ON=false
+  [ -z "$cron" ] || ROTATION_ON=true
+
+  DATABASES_OUTSIDE=""
+  DATABASES_INSIDE=false
+  for name in postgresql redis; do
+    host="$POSTGRES_HOST_STORED"
+    [ "$name" = "postgresql" ] || host="$REDIS_HOST_STORED"
+    in_cluster_host "$host" "$RELEASE-$([ "$name" = "redis" ] && echo redis-master || echo postgresql)" || continue
+    pods="app.kubernetes.io/instance=${RELEASE}-${name},app.kubernetes.io/name=${name}"
+    outside="$(kubectl get pods --namespace "$NAMESPACE" -l "$pods,istio.io/dataplane-mode!=ambient" -o name)"
+    [ -z "$outside" ] || DATABASES_OUTSIDE="$DATABASES_OUTSIDE${DATABASES_OUTSIDE:+ }$name"
+    [ -z "$(kubectl get pods --namespace "$NAMESPACE" -l "$pods,istio.io/dataplane-mode=ambient" -o name)" ] || DATABASES_INSIDE=true
+  done
+
+  MESH_STATE=off
+  case "$labels" in *ambient*) ;; *) return 0 ;; esac
+  MESH_STATE=open
+  [ "$(kubectl get peerauthentication "${RELEASE}-api" --namespace "$NAMESPACE" --ignore-not-found \
+    -o 'jsonpath={.spec.mtls.mode}')" = "STRICT" ] || return 0
+  [ -z "$(old_pods)$DATABASES_OUTSIDE" ] || return 0
+  MESH_STATE=on
 }
-# The switch of the encryption stopped between its two steps: the pods are in the mesh, but nothing
-# is refused yet.
-switch_open() { [ "$MESH_STORED" = "ambient" ] && [ "$MODE_STORED" != "STRICT" ]; }
+old_pods() {
+  kubectl get pods --namespace "$NAMESPACE" -l "$PART_OF,istio.io/dataplane-mode!=ambient" \
+    --field-selector=status.phase=Running -o name
+}
 
 # Waits until every pod of the release runs in the mesh, so that no rule can cut an old one off.
 wait_for_mesh() {
   local waited=0
   kubectl rollout status deployment -l "$PART_OF" --namespace "$NAMESPACE" --timeout=15m
-  while [ -n "$(kubectl get pods --namespace "$NAMESPACE" -l "$PART_OF,istio.io/dataplane-mode!=ambient" \
-    --field-selector=status.phase=Running -o name)" ]; do
+  while [ -n "$(old_pods)" ]; do
     if [ "$waited" -ge 600 ]; then
       echo "Error: old pods are still running, so the traffic between the services is not protected yet."
       echo "Every connection still works. Run this script again to finish."
@@ -208,14 +235,80 @@ wait_for_mesh() {
   done
 }
 
-# refuse_other_value <variable> <its value> <installed state>
-refuse_other_value() {
-  [ -n "$2" ] && [ "$2" != "$3" ] || return 0
-  echo "Error: $1=$2, but the installed release has $3, and an upgrade that keeps all settings does not change it."
-  echo "To change it: KEEP_SETTINGS=false $1=$2 bash $0"
-  echo "or, to keep the settings that you added outside this script: README, \"Traffic Between the Services\"."
-  echo "Nothing was changed."
+# The two ways out of an encryption that is on in part.
+unfinished_encryption() {
+  if [ -n "$DATABASES_OUTSIDE" ]; then
+    echo "Error: the traffic between the services is only encrypted in part. Not in the mesh: $DATABASES_OUTSIDE."
+  else
+    echo "Error: the traffic between the services is not protected yet."
+  fi
+  echo "Finish with one of these:"
+  echo "  on:  KEEP_SETTINGS=false ENCRYPT_TRAFFIC=true bash $0"
+  echo "  off: KEEP_SETTINGS=false ENCRYPT_TRAFFIC=false bash $0"
+  echo "or, to keep the settings that you added outside this script: README, \"Turn It On or Off\"."
   exit 1
+}
+
+# report_protection <true: the encryption was asked for>: the last word of a run, from the cluster.
+report_protection() {
+  read_state
+  if [ "$MESH_STATE" = "on" ]; then
+    echo "Traffic between the services: encrypted, and each service accepts only the callers it needs."
+  elif [ "$1" = "true" ]; then
+    unfinished_encryption
+  elif [ "$POLICY_ON" = "true" ]; then
+    echo "Traffic between the services: not encrypted, restricted by network policies."
+  else
+    echo "Traffic between the services: not encrypted and not restricted."
+  fi
+}
+
+# With credential rotation the passwords in use are in the credentials Secret, else in the chart's.
+# url_part <key, for example REDIS_URL_API> <1 user, 2 password, 3 database>.
+url_part() {
+  local secret="${RELEASE}-secrets"
+  [ "${ROTATION_ON:-false}" = "false" ] || secret="${RELEASE}-credentials"
+  secret_value "$secret" "$1" | sed -nE "s#^[a-z]+://([^:@/]*):([^@/]*)@[^/]*/?(.*)\$#\\$2#p"
+}
+owner_url_key() { if [ "${ROTATION_ON:-false}" = "true" ]; then echo MIGRATE_DATABASE_URL; else echo DATABASE_URL; fi; }
+
+# installed_value <variable>: what the installed release has for a variable of this script.
+installed_value() {
+  local value
+  case "$1" in
+    ENCRYPT_TRAFFIC) if [ "$MESH_STATE" = "off" ] && [ "$MESH_STORED" != "ambient" ]; then echo false; else echo true; fi ;;
+    NETWORK_POLICY) echo "$POLICY_ON" ;;
+    CREDENTIAL_ROTATION) echo "$ROTATION_ON" ;;
+    REDIS_TLS) echo "$REDIS_TLS_ON" ;;
+    POSTGRES_HOST) echo "$POSTGRES_HOST_STORED" ;;
+    REDIS_HOST) echo "$REDIS_HOST_STORED" ;;
+    POSTGRES_PORT) stored_value '"dependencies":{[^}]*"postgresPort":"\{0,1\}\([0-9]*\)' ;;
+    REDIS_PORT) stored_value '"dependencies":{[^}]*"redisPort":"\{0,1\}\([0-9]*\)' ;;
+    POSTGRES_USER) url_part "$(owner_url_key)" 1 ;;
+    POSTGRES_PASSWORD) url_part "$(owner_url_key)" 2 ;;
+    POSTGRES_DB) url_part "$(owner_url_key)" 3 ;;
+    REDIS_PASSWORD) secret_value "${RELEASE}-redis" redis-password ;;
+    REDIS_*_PASSWORD) value="${1#REDIS_}"; url_part "REDIS_URL_${value%_PASSWORD}" 2 ;;
+    JWT_SECRET | SETTINGS_ENCRYPTION_KEY) secret_value "${RELEASE}-secrets" "$1" ;;
+    GRAFANA_ADMIN_PASSWORD) secret_value "${RELEASE}-grafana" admin-password ;;
+  esac
+}
+# Variables of the full setup. An upgrade that keeps all settings applies none of them.
+SETUP_VARIABLES="ENCRYPT_TRAFFIC NETWORK_POLICY CREDENTIAL_ROTATION REDIS_TLS REDIS_TLS_ISSUER REDIS_TLS_ISSUER_KIND
+  REDIS_TLS_CA_SECRET OCPP_TLS_HOSTS OCPP_TLS_IPS POSTGRES_HOST POSTGRES_PORT POSTGRES_USER POSTGRES_PASSWORD
+  POSTGRES_DB REDIS_HOST REDIS_PORT REDIS_PASSWORD REDIS_API_PASSWORD REDIS_OCPP_PASSWORD REDIS_OCPI_PASSWORD
+  REDIS_WORKER_PASSWORD REDIS_CSS_PASSWORD JWT_SECRET SETTINGS_ENCRYPTION_KEY GRAFANA_ADMIN_PASSWORD
+  POSTGRES_CHART_VERSION REDIS_CHART_VERSION ISTIO_VERSION ISTIO_PLATFORM"
+refuse_other_values() {
+  local name
+  for name in $SETUP_VARIABLES; do
+    [ -n "${!name:-}" ] && [ "${!name}" != "$(installed_value "$name")" ] || continue
+    echo "Error: $name is set to a value that the installed release does not have, and an upgrade that keeps all"
+    echo "settings does not change it. Unset it to upgrade only. To change it, go through the full setup, which resets"
+    echo "the settings that you added outside this script: KEEP_SETTINGS=false $name=... bash $0"
+    echo "Nothing was changed."
+    exit 1
+  done
 }
 
 if [ "$INSTALLED" = "true" ]; then
@@ -227,24 +320,19 @@ if [ "$INSTALLED" = "true" ]; then
       echo "Update Helm and run this script again. Nothing was changed."
       exit 1
     fi
-    read_stored_state
-    refuse_other_value ENCRYPT_TRAFFIC "${ENCRYPT_TRAFFIC:-}" "$([ "$MESH_STORED" = "ambient" ] && echo true || echo false)"
-    refuse_other_value NETWORK_POLICY "${NETWORK_POLICY:-}" "${POLICY_STORED:-false}"
+    read_state
+    refuse_other_values
     # Helm takes the values of the last revision that succeeded, so an encryption that was turned on
-    # is named here.
+    # is named here. This path does not touch the databases, so it cannot move them into the mesh.
     STATE_ARGS=()
-    if [ "$MESH_STORED" = "ambient" ]; then
+    ENCRYPTED="$(installed_value ENCRYPT_TRAFFIC)"
+    if [ "$ENCRYPTED" = "true" ]; then
+      if [ "$MESH_STATE" = "off" ] || [ -n "$DATABASES_OUTSIDE" ]; then unfinished_encryption; fi
       STATE_ARGS=(--set istio.enabled=true --set istio.mesh=ambient --set istio.peerAuthentication.mode=STRICT)
-    fi
-    if switch_open; then
-      echo "The encryption between the services was not finished. This run finishes it."
-      if [ -n "$(kubectl get pods --namespace "$NAMESPACE" -l "app.kubernetes.io/instance in (${RELEASE}-postgresql,${RELEASE}-redis),istio.io/dataplane-mode!=ambient" -o name)" ]; then
-        echo "Error: the bundled PostgreSQL or Redis is not in the mesh. Finish with one of these:"
-        echo "  on:  KEEP_SETTINGS=false ENCRYPT_TRAFFIC=true bash $0"
-        echo "  off: KEEP_SETTINGS=false ENCRYPT_TRAFFIC=false bash $0"
-        exit 1
+      if [ "$MESH_STATE" = "open" ]; then
+        echo "The encryption between the services was not finished. This run finishes it."
+        wait_for_mesh
       fi
-      wait_for_mesh
     fi
     before="$(installed_version)"
     set_wait_args
@@ -253,16 +341,12 @@ if [ "$INSTALLED" = "true" ]; then
       ${CSMS_WAIT_ARGS[@]+"${CSMS_WAIT_ARGS[@]}"}
     echo ""
     echo "EVtivity CSMS upgraded: ${before:-unknown} -> $(installed_version)"
-    read_stored_state
-    if switch_open; then
-      echo "Error: the traffic between the services is not protected yet. Run this script again to finish."
-      exit 1
-    fi
+    report_protection "$ENCRYPTED"
     exit 0
   fi
-  read_stored_state
+  read_state
   # This script sets an HTTP listener only. An install that serves HTTPS must never fall back to it.
-  if printf '%s' "$STORED_VALUES" | grep -Eq '"protocol":"(HTTPS|TLS)"'; then
+  if [ "$HTTPS_ON" = "true" ]; then
     echo "Error: the installed release serves HTTPS, and this script would set its gateway back to HTTP."
     echo "Run it again and keep all settings, or change single values with helm upgrade --reset-then-reuse-values."
     echo "Nothing was changed."
@@ -271,6 +355,52 @@ if [ "$INSTALLED" = "true" ]; then
   echo "The script sets up everything again: settings that you added outside this script are reset."
   echo ""
 fi
+
+if [ "$INSTALLED" = "false" ]; then
+  MESH_STATE=off POLICY_ON=false ROTATION_ON=false REDIS_TLS_ON=false REDIS_CA_STORED="" DATABASES_INSIDE=false
+  POSTGRES_HOST_STORED="${RELEASE}-postgresql" REDIS_HOST_STORED="${RELEASE}-redis-master"
+fi
+if [ "$ROTATION_ON" = "true" ]; then
+  if [ "$(kubectl get secret "${RELEASE}-credentials" --namespace "$NAMESPACE" \
+    -o 'jsonpath={.metadata.annotations.evtivity\.com/rotation-phase}')" = "pending-rollout" ]; then
+    echo "Error: a credential rotation has not finished. Run this script again after it. Nothing was changed."
+    exit 1
+  fi
+  # The rotation job owns these passwords: another one would lock the running pods out.
+  for variable in POSTGRES_PASSWORD REDIS_API_PASSWORD REDIS_OCPP_PASSWORD REDIS_OCPI_PASSWORD REDIS_WORKER_PASSWORD REDIS_CSS_PASSWORD; do
+    if [ -n "${!variable:-}" ] && [ "${!variable}" != "$(installed_value "$variable")" ]; then
+      echo "Error: $variable differs from the password in use, which credential rotation set. Unset it. Nothing was changed."
+      exit 1
+    fi
+  done
+fi
+
+POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-}"
+REDIS_PASSWORD="${REDIS_PASSWORD:-$(stored_or_new "${RELEASE}-redis" redis-password)}"
+JWT_SECRET="${JWT_SECRET:-$(stored_or_new "${RELEASE}-secrets" JWT_SECRET)}"
+SETTINGS_ENCRYPTION_KEY="${SETTINGS_ENCRYPTION_KEY:-$(stored_or_new "${RELEASE}-secrets" SETTINGS_ENCRYPTION_KEY)}"
+ADMIN_PASSWORD="${ADMIN_PASSWORD:-$(generate_secret)}"
+GRAFANA_ADMIN_PASSWORD="${GRAFANA_ADMIN_PASSWORD:-$(stored_or_new "${RELEASE}-grafana" admin-password)}"
+
+POSTGRES_HOST="${POSTGRES_HOST:-}"
+POSTGRES_PORT="${POSTGRES_PORT:-5432}"
+POSTGRES_DB="${POSTGRES_DB:-evtivity}"
+POSTGRES_USER="${POSTGRES_USER:-evtivity}"
+REDIS_HOST="${REDIS_HOST:-}"
+REDIS_PORT="${REDIS_PORT:-6379}"
+
+# Bitnami chart versions of the bundled PostgreSQL and Redis, tested with this
+# chart. Redis 25.5.3 is the newest chart before 27 (no 26 was published). From
+# 27.0.0 through 28.3.1 the chart mounts the ACL Secret <release>-redis-acl as a
+# subPath file (mounted-etc/users.acl) inside the read-only ConfigMap volume
+# mounted at mounted-etc, and the Redis container fails to start ("not a
+# directory") when auth.acl.users is set.
+POSTGRES_CHART_VERSION="${POSTGRES_CHART_VERSION:-18.12.4}"
+REDIS_CHART_VERSION="${REDIS_CHART_VERSION:-25.5.3}"
+
+# Istio version for a cluster without Istio, tested with this chart. Not older than 1.32.2, the
+# first 1.32 release without known vulnerabilities.
+ISTIO_VERSION="${ISTIO_VERSION:-1.32.2}"
 
 # --- Select Gateway Implementation ---
 echo "Select gateway implementation:"
@@ -298,33 +428,53 @@ esac
 # --- Protect the traffic between the services? ---
 # With Istio: encrypted and restricted (ENCRYPT_TRAFFIC=true or false skips the question).
 # With Envoy Gateway: restricted by network policies (NETWORK_POLICY=true or false).
-# The default answer is what the running install has.
-MESH_BEFORE=none
-if kubectl get deployment --namespace "$NAMESPACE" -l "$PART_OF" \
-  -o 'jsonpath={.items[*].spec.template.metadata.labels.istio\.io/dataplane-mode}' 2>/dev/null | grep -q ambient; then
-  MESH_BEFORE=ambient
-fi
-
 case "${ENCRYPT_TRAFFIC:-false} ${NETWORK_POLICY:-false} $ISTIO_ENABLED" in
   "true false true" | "false true false" | "false false "*) ;;
   *)
-    echo "Error: ENCRYPT_TRAFFIC=true needs Istio, NETWORK_POLICY=true needs Envoy Gateway. Both take true or false."
+    echo "Error: ENCRYPT_TRAFFIC=true needs Istio, NETWORK_POLICY=true needs Envoy Gateway. Nothing was changed."
     exit 1
     ;;
 esac
+
+# confirm_off <what> <variable>: a protection that is on goes only with the variable set to false or
+# with these words, never with a plain no.
+confirm_off() {
+  local answer=""
+  [ "${!2:-}" != "false" ] || return 0
+  read -r -p "$1 is on. Type 'turn off' to turn it off: " answer || true
+  [ "$answer" = "turn off" ]
+}
+ENCRYPTION="The encryption between the services"
+RESTRICTION="The restriction by network policies"
 if [ "$ISTIO_ENABLED" = "true" ]; then
-  if [ -z "${ENCRYPT_TRAFFIC:-}" ]; then
-    default=n
-    [ "$MESH_BEFORE" = "ambient" ] && default=y
-    ENCRYPT_TRAFFIC="$(ask_yes_no "Encrypt the traffic between the services?" "$default")"
+  if [ "$POLICY_ON" = "true" ] && ! confirm_off "$RESTRICTION" NETWORK_POLICY; then
+    echo "The network policies need Envoy Gateway, so it stays. Nothing was changed."
+    exit 1
   fi
   NETWORK_POLICY=false
+  if [ "$MESH_STATE" = "off" ]; then
+    [ -n "${ENCRYPT_TRAFFIC:-}" ] || ENCRYPT_TRAFFIC="$(ask_yes_no "Encrypt the traffic between the services?" n)"
+  elif [ -z "${ENCRYPT_TRAFFIC:-}" ]; then
+    ENCRYPT_TRAFFIC="$(ask_yes_no "Keep the traffic between the services encrypted?" y)"
+    if [ "$ENCRYPT_TRAFFIC" = "false" ]; then
+      ENCRYPT_TRAFFIC=""
+      if confirm_off "$ENCRYPTION" ENCRYPT_TRAFFIC; then ENCRYPT_TRAFFIC=false; else ENCRYPT_TRAFFIC=true; fi
+    fi
+  fi
 else
+  if [ "$MESH_STATE" != "off" ] && ! confirm_off "$ENCRYPTION" ENCRYPT_TRAFFIC; then
+    echo "The encryption needs Istio, so it stays. Nothing was changed."
+    exit 1
+  fi
   ENCRYPT_TRAFFIC=false
-  if [ -z "${NETWORK_POLICY:-}" ]; then
-    default=n
-    [ -n "$(kubectl get networkpolicy --namespace "$NAMESPACE" -l "$PART_OF" -o name 2>/dev/null)" ] && default=y
-    NETWORK_POLICY="$(ask_yes_no "Restrict the traffic between the services with network policies?" "$default")"
+  if [ "$POLICY_ON" = "false" ]; then
+    [ -n "${NETWORK_POLICY:-}" ] || NETWORK_POLICY="$(ask_yes_no "Restrict the traffic between the services with network policies?" n)"
+  elif [ -z "${NETWORK_POLICY:-}" ]; then
+    NETWORK_POLICY="$(ask_yes_no "Keep the network policies between the services?" y)"
+    if [ "$NETWORK_POLICY" = "false" ]; then
+      NETWORK_POLICY=""
+      if confirm_off "$RESTRICTION" NETWORK_POLICY; then NETWORK_POLICY=false; else NETWORK_POLICY=true; fi
+    fi
   fi
 fi
 MESH=none
@@ -356,25 +506,25 @@ fi
 
 # --- Install bundled PostgreSQL and Redis? ---
 # A host set in the environment names an external server, so there is nothing to ask.
+bundled_default() { if in_cluster_host "$1" "$RELEASE-$2"; then echo y; else echo n; fi; }
 if [ -n "$POSTGRES_HOST" ]; then
-  INSTALL_POSTGRES=n
+  INSTALL_POSTGRES=false
 else
-  read -r -p "Install bundled PostgreSQL? (y/n) [y]: " INSTALL_POSTGRES
-  INSTALL_POSTGRES="${INSTALL_POSTGRES:-y}"
+  INSTALL_POSTGRES="$(ask_yes_no "Install bundled PostgreSQL?" "$(bundled_default "$POSTGRES_HOST_STORED" postgresql)")"
 fi
 
 if [ -n "$REDIS_HOST" ]; then
-  INSTALL_REDIS=n
+  INSTALL_REDIS=false
 else
-  read -r -p "Install bundled Redis? (y/n) [y]: " INSTALL_REDIS
-  INSTALL_REDIS="${INSTALL_REDIS:-y}"
+  INSTALL_REDIS="$(ask_yes_no "Install bundled Redis?" "$(bundled_default "$REDIS_HOST_STORED" redis-master)")"
 fi
 
 # --- Credential rotation (opt in) ---
 # CREDENTIAL_ROTATION=true turns on the rotation CronJob (README, "Credential
 # Rotation") with the admin credentials of the bundled PostgreSQL and Redis.
-CREDENTIAL_ROTATION="${CREDENTIAL_ROTATION:-false}"
-if [ "$CREDENTIAL_ROTATION" = "true" ] && { [ "$INSTALL_POSTGRES" != "y" ] || [ "$INSTALL_REDIS" != "y" ]; }; then
+# A second run keeps it on, unless the variable is false.
+CREDENTIAL_ROTATION="${CREDENTIAL_ROTATION:-$ROTATION_ON}"
+if [ "$CREDENTIAL_ROTATION" = "true" ] && { [ "$INSTALL_POSTGRES" != "true" ] || [ "$INSTALL_REDIS" != "true" ]; }; then
   echo "Error: CREDENTIAL_ROTATION=true needs the bundled PostgreSQL and Redis."
   echo "For external servers, set the credentialRotation values yourself (README, Credential Rotation)."
   exit 1
@@ -388,37 +538,31 @@ fi
 # <release>-redis-tls. For an external Redis, REDIS_TLS=true switches the URLs to
 # rediss://; set REDIS_TLS_CA_SECRET to a Secret with its CA in ca.crt when the
 # certificate is not from a public CA.
-if [ -z "${REDIS_TLS:-}" ] && [ "$INSTALL_REDIS" = "y" ]; then
-  read -r -p "Serve the bundled Redis over TLS? (y/n) [n]: " REDIS_TLS_ANSWER
-  [ "${REDIS_TLS_ANSWER:-n}" = "y" ] && REDIS_TLS=true
+if [ -z "${REDIS_TLS:-}" ] && [ "$INSTALL_REDIS" = "true" ]; then
+  REDIS_TLS="$(ask_yes_no "Serve the bundled Redis over TLS?" "$([ "$REDIS_TLS_ON" = "true" ] && echo y || echo n)")"
 fi
-REDIS_TLS="${REDIS_TLS:-false}"
+REDIS_TLS="${REDIS_TLS:-$REDIS_TLS_ON}"
 REDIS_TLS_SECRET="${RELEASE}-redis-tls"
-REDIS_TLS_CA_SECRET="${REDIS_TLS_CA_SECRET:-}"
-if [ "$REDIS_TLS" = "true" ] && [ "$INSTALL_REDIS" = "y" ]; then
+REDIS_TLS_CA_SECRET="${REDIS_TLS_CA_SECRET:-$REDIS_CA_STORED}"
+if [ "$REDIS_TLS" = "true" ] && [ "$INSTALL_REDIS" = "true" ]; then
   REDIS_TLS_CA_SECRET="$REDIS_TLS_SECRET"
 fi
 
 # --- Install monitoring stack? ---
-read -r -p "Install monitoring stack (Prometheus + Grafana)? (y/n) [n]: " INSTALL_MONITORING
-INSTALL_MONITORING="${INSTALL_MONITORING:-n}"
-
-MONITORING_ENABLED="false"
+# The default is what runs now.
+runs() { if exists deployment "${RELEASE}-$1"; then echo y; else echo n; fi; }
+MONITORING_ENABLED="$(ask_yes_no "Install monitoring stack (Prometheus + Grafana)?" "$(runs grafana)")"
 LOKI_ENABLED="false"
 ALLOY_ENABLED="false"
-if [ "$INSTALL_MONITORING" = "y" ]; then
-  MONITORING_ENABLED="true"
-  read -r -p "Also install log aggregation (Loki + Alloy)? (y/n) [n]: " INSTALL_LOGS
-  INSTALL_LOGS="${INSTALL_LOGS:-n}"
-  if [ "$INSTALL_LOGS" = "y" ]; then
-    LOKI_ENABLED="true"
-    ALLOY_ENABLED="true"
-  fi
+if [ "$MONITORING_ENABLED" = "true" ]; then
+  LOKI_ENABLED="$(ask_yes_no "Also install log aggregation (Loki + Alloy)?" "$(runs loki)")"
+  ALLOY_ENABLED="$LOKI_ENABLED"
 fi
 
 # Connection details of external servers. A host set in the environment skips the questions.
-if [ "$INSTALL_POSTGRES" = "y" ]; then
+if [ "$INSTALL_POSTGRES" = "true" ]; then
   POSTGRES_HOST="${RELEASE}-postgresql"
+  if [ "$ROTATION_ON" = "true" ]; then POSTGRES_PASSWORD="$(installed_value POSTGRES_PASSWORD)"; fi
   POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(stored_or_new "${RELEASE}-postgresql" password)}"
 elif [ -z "$POSTGRES_HOST" ]; then
   read -r -p "PostgreSQL host: " POSTGRES_HOST
@@ -435,7 +579,7 @@ if [ -z "$POSTGRES_PASSWORD" ]; then
 fi
 DATABASE_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}"
 
-if [ "$INSTALL_REDIS" = "y" ]; then
+if [ "$INSTALL_REDIS" = "true" ]; then
   REDIS_HOST="${RELEASE}-redis-master"
 elif [ -z "$REDIS_HOST" ]; then
   read -r -p "Redis host: " REDIS_HOST
@@ -511,13 +655,15 @@ done
 [ "$KEEP_OCPP_TLS" = "true" ] || echo "OCPP TLS certificate names: $OCPP_SAN"
 
 # --- Redis ACL users: one per service (redis/acl-rules.conf) ---
-# Bundled Redis: passwords are generated unless REDIS_<USER>_PASSWORD is set.
+# Bundled Redis: a second run keeps the passwords in use, else the running pods could not sign in
+# until they are replaced. New ones are generated unless REDIS_<USER>_PASSWORD is set.
 # External Redis: create the users first (README, "External Redis") and enter
 # their passwords, or set REDIS_<USER>_PASSWORD.
 for user in $REDIS_ACL_USERS; do
   var="REDIS_$(echo "$user" | tr '[:lower:]' '[:upper:]')_PASSWORD"
+  if [ -z "${!var:-}" ] && [ "$INSTALL_REDIS" = "true" ]; then printf -v "$var" '%s' "$(installed_value "$var")"; fi
   if [ -z "${!var:-}" ]; then
-    if [ "$INSTALL_REDIS" = "y" ]; then
+    if [ "$INSTALL_REDIS" = "true" ]; then
       printf -v "$var" '%s' "$(generate_secret)"
     else
       # shellcheck disable=SC2229 # var holds the name of the variable to read
@@ -596,26 +742,43 @@ kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -
 # The bundled PostgreSQL and Redis follow the rules of the CSMS chart. Their own network policy goes:
 # it admits everyone on the database port, which would widen those rules, and refuses the tunnel
 # port of the mesh.
-POSTGRES_RULE_ARGS=()
+# Once in the mesh they stay there when the encryption goes: without rules they accept every
+# connection, and leaving would restart them once more.
+POSTGRES_ARGS=(--set primary.resources.requests.cpu=100m --set primary.resources.requests.memory=256Mi
+  --set primary.resources.limits.cpu=750m --set primary.resources.limits.memory=768Mi)
 REDIS_RULE_ARGS=()
-if [ "$MESH" = "ambient" ]; then
-  POSTGRES_RULE_ARGS+=(--set 'primary.podLabels.istio\.io/dataplane-mode=ambient')
+if [ "$MESH" = "ambient" ] || [ "$DATABASES_INSIDE" = "true" ]; then
+  POSTGRES_ARGS+=(--set 'primary.podLabels.istio\.io/dataplane-mode=ambient')
   REDIS_RULE_ARGS+=(--set 'master.podLabels.istio\.io/dataplane-mode=ambient')
 fi
-if [ "$MESH" = "ambient" ] || [ "$NETWORK_POLICY" = "true" ]; then
-  POSTGRES_RULE_ARGS+=(--set primary.networkPolicy.enabled=false)
+if [ "$MESH" = "ambient" ] || [ "$DATABASES_INSIDE" = "true" ] || [ "$NETWORK_POLICY" = "true" ]; then
+  POSTGRES_ARGS+=(--set primary.networkPolicy.enabled=false)
   REDIS_RULE_ARGS+=(--set networkPolicy.enabled=false)
 fi
 
-if [ "$INSTALLED" = "true" ] && [ "$MESH" != "$MESH_BEFORE" ] && [ "$INSTALL_POSTGRES$INSTALL_REDIS" != "nn" ]; then
-  echo "The bundled databases restart now, once. The dashboard, the portal and the API show errors for about a"
-  echo "minute. Sessions that run keep charging."
+# Say before a database restarts that it does, and why.
+if [ "$INSTALLED" = "true" ]; then
+  restarts=""
+  if [ "$MESH" = "ambient" ] && [ -n "$DATABASES_OUTSIDE" ]; then restarts="it joins the mesh"; fi
+  if [ "$INSTALL_POSTGRES" = "true" ] && [ "$(kubectl get statefulset "${RELEASE}-postgresql" --namespace "$NAMESPACE" \
+    --ignore-not-found -o 'jsonpath={.spec.template.spec.containers[0].resources.limits.memory}')" != "768Mi" ]; then
+    restarts="$restarts${restarts:+, }PostgreSQL gets more memory"
+  fi
+  # Its chart restarts it when a password in its values changes, as after a credential rotation.
+  if [ "$INSTALL_REDIS" = "true" ] &&
+    ! helm get values "${RELEASE}-redis" --namespace "$NAMESPACE" 2>/dev/null | grep -qF -- "$REDIS_API_PASSWORD"; then
+    restarts="$restarts${restarts:+, }Redis takes over the rotated passwords"
+  fi
+  if [ -n "$restarts" ]; then
+    echo "A bundled database restarts now, once: $restarts. The dashboard, the portal and the API show"
+    echo "errors for about a minute. Sessions that run keep charging."
+  fi
 fi
 
 # --- Install PostgreSQL ---
 # The Bitnami default allows 192 MB of memory: Kubernetes kills PostgreSQL there during a conformance
-# run. The preset small allows 768 MB.
-if [ "$INSTALL_POSTGRES" = "y" ]; then
+# run.
+if [ "$INSTALL_POSTGRES" = "true" ]; then
   echo "Installing PostgreSQL..."
   helm repo add bitnami https://charts.bitnami.com/bitnami &>/dev/null || true
   quiet helm upgrade --install "${RELEASE}-postgresql" bitnami/postgresql \
@@ -627,8 +790,7 @@ if [ "$INSTALL_POSTGRES" = "y" ]; then
     --set auth.password="$POSTGRES_PASSWORD" \
     --set auth.database="$POSTGRES_DB" \
     --set "primary.initdb.scripts.grant-schema\\.sql=GRANT CREATE ON DATABASE $POSTGRES_DB TO $POSTGRES_USER;" \
-    --set primary.resourcesPreset=small \
-    ${POSTGRES_RULE_ARGS[@]+"${POSTGRES_RULE_ARGS[@]}"}
+    "${POSTGRES_ARGS[@]}"
   echo "PostgreSQL ready."
 else
   echo "Skipping bundled PostgreSQL (using $POSTGRES_HOST:$POSTGRES_PORT)."
@@ -636,7 +798,7 @@ fi
 
 # --- Redis TLS certificate (bundled Redis, REDIS_TLS=true) ---
 REDIS_TLS_ARGS=()
-if [ "$REDIS_TLS" = "true" ] && [ "$INSTALL_REDIS" = "y" ]; then
+if [ "$REDIS_TLS" = "true" ] && [ "$INSTALL_REDIS" = "true" ]; then
   REDIS_TLS_DNS=(
     "${RELEASE}-redis-master"
     "${RELEASE}-redis-master.${NAMESPACE}"
@@ -713,7 +875,7 @@ if [ "$REDIS_TLS" = "true" ] && [ "$INSTALL_REDIS" = "y" ]; then
 fi
 
 # --- Install Redis ---
-if [ "$INSTALL_REDIS" = "y" ]; then
+if [ "$INSTALL_REDIS" = "true" ]; then
   echo "Installing Redis..."
   # Passwords go into a values file, not auth.acl.userSecret: Bitnami reads that
   # Secret with lookup, which renders the users without a password under
@@ -875,20 +1037,32 @@ install_csms() {
 
 # Turning the encryption on or off for a running install: pods with and without it would refuse each
 # other during the rollout. So the pods first join the mesh, or stay in it, without any rule. Once
-# all of them run, the second upgrade adds the rules, or takes the pods out.
-if [ "$INSTALLED" = "true" ] && [ "$MESH" != "$MESH_BEFORE" ]; then
-  echo "Step 1 of 2: every pod in the mesh, nothing refused yet..."
-  install_csms --set istio.enabled=true --set istio.mesh=ambient --set networkPolicy.enabled=false \
-    --set istio.peerAuthentication.mode=PERMISSIVE
-  wait_for_mesh
-  echo "Step 2 of 2..."
+# all of them run, the second upgrade adds the rules, or takes the pods out. A state between the two
+# goes the same way.
+if [ "$INSTALLED" = "true" ]; then
+  case "$MESH $MESH_STATE" in
+    "none off" | "ambient on") ;;
+    *)
+      echo "Step 1 of 2: every pod in the mesh, nothing refused yet..."
+      install_csms --set istio.enabled=true --set istio.mesh=ambient --set networkPolicy.enabled=false \
+        --set istio.peerAuthentication.mode=PERMISSIVE
+      wait_for_mesh
+      echo "Step 2 of 2..."
+      ;;
+  esac
 fi
 install_csms
 # Running pods read a new certificate only when they start.
 if [ "$INSTALLED" = "true" ] && [ "$KEEP_OCPP_TLS" = "false" ]; then
   kubectl rollout restart "deployment/${RELEASE}-ocpp" "deployment/${RELEASE}-css" --namespace "$NAMESPACE"
 fi
+# The services read the chart's Secret again, with the same passwords. Kept, the old Secret would be
+# taken for current when rotation is turned on again.
+if [ "$ROTATION_ON" = "true" ] && [ "$CREDENTIAL_ROTATION" = "false" ]; then
+  kubectl delete secret "${RELEASE}-credentials" --namespace "$NAMESPACE" --ignore-not-found > /dev/null
+fi
 echo "EVtivity CSMS ready."
+report_protection "$ENCRYPT_TRAFFIC"
 echo "Admin email: admin@evtivity.local"
 if [ "$INSTALLED" = "true" ]; then
   echo "Admin password: unchanged"
@@ -901,7 +1075,7 @@ if [ "$MONITORING_ENABLED" = "true" ]; then echo "Grafana admin password: $GRAFA
 # says nothing. So a pod that is not ours tries to reach the CSMS page.
 check_network_policies() {
   local pod="${RELEASE}-network-check" address phase=""
-  kubectl rollout status "deployment/${RELEASE}-csms" --namespace "$NAMESPACE" --timeout=5m > /dev/null 2>&1 || return 0
+  kubectl rollout status "deployment/${RELEASE}-csms" --namespace "$NAMESPACE" --timeout=5m > /dev/null 2>&1 || return 1
   address="$(kubectl get service "${RELEASE}-csms" --namespace "$NAMESPACE" -o 'jsonpath={.spec.clusterIP} {.spec.ports[0].port}')"
   kubectl delete pod "$pod" --namespace "$NAMESPACE" --ignore-not-found > /dev/null 2>&1
   kubectl apply -f - > /dev/null <<EOF

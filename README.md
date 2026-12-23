@@ -110,10 +110,10 @@ helm upgrade evtivity oci://ghcr.io/evtivity/charts/evtivity-csms --version 0.1.
 
 Or run `scripts/install.sh` of the new version, from its package or a checkout. On a working install it asks "Upgrade and keep all settings?" first:
 
-- Yes, the default, runs the command above and nothing else. When an earlier run stopped while it turned the encryption on or off, this upgrade ends with the encryption on.
-- No goes through every question again and resets the values that you set outside the script. The script stops when the release serves HTTPS, because it would set the gateway back to HTTP.
+- Yes, the default, runs the command above and nothing else. The script stops when a variable such as `REDIS_TLS` or `OCPP_TLS_HOSTS` asks for something the release does not have, because this path does not apply it. When an earlier run stopped while it turned the encryption on or off, this upgrade ends with the encryption on.
+- No goes through every question again and resets the values that you set outside the script. It keeps the passwords in use, also with credential rotation. The script stops when the release serves HTTPS, because it would set the gateway back to HTTP. A database restarts when its settings change; the script says so first.
 
-`KEEP_SETTINGS=true` or `false` answers the question. To turn on an option that is new in the chart and keep all settings, add its value to the command above, for example the [encryption](#turn-it-on-or-off) or the [network policies](#network-policies-with-envoy-gateway).
+`KEEP_SETTINGS=true` or `false` answers the question. To change a setting of the script on a working install, set its variable together with `KEEP_SETTINGS=false`. To turn on an option that is new in the chart and keep all settings, add its value to the command above, for example the [encryption](#turn-it-on-or-off) or the [network policies](#network-policies-with-envoy-gateway).
 
 From a checkout, use `git checkout main && git pull` (or the tag of a version) and `.` in place of the package address and its version. Each release has one chart version with the same number, and the chart uses the images of its own version. Do not set only `image.tag` to another version.
 
@@ -129,11 +129,21 @@ Helm waits for the migration hook up to `--timeout` (default `5m`). A migration 
 2. Upgrade with `--set secrets.redisUrl=` and the five `secrets.redisUrls.*` values, or add the five `REDIS_URL_*` keys to your existing Secret. Pods switch users as they roll. A pod that starts without its key fails with `CreateContainerConfigError` while the old pods keep running.
 3. When every pod runs the new version, disable or rotate the old credential.
 
-**Upgrading an install with Istio from 0.1.56 or earlier.** These releases rendered a `PeerAuthentication` and `AuthorizationPolicies` with `istio.enabled: true`. They work only on pods with an Istio sidecar, which neither the chart nor the script adds.
+**Upgrading an install with Istio from 0.1.56 or earlier.** These releases rendered a `PeerAuthentication` and `AuthorizationPolicies` with `istio.enabled: true`. They work only on pods that are part of a mesh, which neither the chart nor the script did.
 
-- If you added sidecars yourself (namespace label `istio-injection=enabled` or `istio.io/rev`), the upgrade keeps these rules unchanged. The chart supports `istio.mesh: ambient` as the way forward. To switch, remove the label from the namespace, then turn the encryption on.
-- Without such a label, the upgrade removes the rules, which had no effect.
-- `helm template` and Argo CD cannot read the label. If you use sidecars with them, keep a copy of the rules (`helm get manifest evtivity -n evtivity`) in your own manifests before you upgrade.
+- If you put the pods into a mesh yourself, the upgrade keeps these rules unchanged. The chart sees it by a label of the namespace (`istio-injection=enabled`, `istio.io/rev` or `istio.io/dataplane-mode=ambient`) or by the annotation `sidecar.istio.io/inject: "true"` in the pod annotations of your values.
+- `helm template` and Argo CD cannot read the namespace. With them set `istio.keepEarlierRules: true` before you upgrade, or the rules go.
+- The chart supports `istio.mesh: ambient` as the way forward. To switch from sidecars, remove the label from the namespace, then turn the [encryption](#turn-it-on-or-off) on.
+- If your pods are in no mesh, the rules had no effect, and the upgrade removes them.
+
+**More memory for the bundled PostgreSQL.** Up to 0.1.56 the script gave it the default of the Bitnami chart: 192 MB of memory, where Kubernetes can kill it under load, for example during a conformance run. The script now sets a limit of 768 MB and requests 256 MB and 0.1 CPU. A run that keeps all settings does not touch PostgreSQL. To give it the memory there, run this once. PostgreSQL restarts, and the service shows errors for about a minute:
+
+```bash
+helm upgrade evtivity-postgresql postgresql --repo https://charts.bitnami.com/bitnami --version 18.12.4 \
+  -n evtivity --reset-then-reuse-values --wait \
+  --set primary.resources.requests.cpu=100m --set primary.resources.requests.memory=256Mi \
+  --set primary.resources.limits.cpu=750m --set primary.resources.limits.memory=768Mi
+```
 
 To reload the same version (pulls fresh images):
 
@@ -271,7 +281,7 @@ Or set `redisAcl.admin` (and `redisAcl.aclFile` when the Redis loads its ACL fil
 
 Off by default. With TLS on, the per-service passwords and all Redis traffic are encrypted between the pods and Redis. The bundled Redis does not need it with `istio.mesh: ambient`, which encrypts the same traffic.
 
-**Bundled Redis.** Run `REDIS_TLS=true ./scripts/install.sh` (or answer yes to the TLS prompt). The script stores the Redis server certificate in the Secret `<release>-redis-tls` (`tls.crt`, `tls.key`, `ca.crt`), starts Bitnami Redis with TLS only on port 6379 (`tls.enabled`, no client certificates), switches the service URLs to `rediss://`, and sets `redisTls.enabled` and `redisTls.caSecret`. The certificate covers `<release>-redis-master` (short, namespace, and cluster names), the headless pod names, and `localhost`.
+**Bundled Redis.** Run `REDIS_TLS=true ./scripts/install.sh` (or answer yes to the TLS prompt), on a working install `KEEP_SETTINGS=false REDIS_TLS=true ./scripts/install.sh` (see [Upgrading](#upgrading)). The script stores the Redis server certificate in the Secret `<release>-redis-tls` (`tls.crt`, `tls.key`, `ca.crt`), starts Bitnami Redis with TLS only on port 6379 (`tls.enabled`, no client certificates), switches the service URLs to `rediss://`, and sets `redisTls.enabled` and `redisTls.caSecret`. The certificate covers `<release>-redis-master` (short, namespace, and cluster names), the headless pod names, and `localhost`.
 
 - Self-signed (default): the script makes a private CA and the server certificate (P-256, 10 years).
 - cert-manager: set `REDIS_TLS_ISSUER` (and `REDIS_TLS_ISSUER_KIND`, default `ClusterIssuer`). The script creates a `Certificate` and waits for it. Use a CA or self-signed issuer, so the Secret carries `ca.crt`.
@@ -384,7 +394,16 @@ A run that fails before step 4 leaves the old credentials valid, and the pods ke
 | `credentialRotation.redis.aclFile.key` | `users.acl` | Its key |
 | `credentialRotation.resources`, `nodeSelector`, `tolerations`, `affinity` | | Pod settings of the jobs |
 
-**Bundled PostgreSQL and Redis.** `CREDENTIAL_ROTATION=true ./scripts/install.sh` turns rotation on and sets the admin Secrets (`<release>-postgresql`, `<release>-redis`) and the Redis ACL file. Bitnami Redis rebuilds its ACL file at every start from `<release>-redis-acl` (Secret, chart 27 and later) or `<release>-redis-configuration` (ConfigMap, earlier charts). The job writes the rotated passwords into that object as SHA-256 hashes, so a Redis restart keeps them. It writes both passwords before the switch and only the new one after it, so a restart at any point accepts the credential the pods use. Re-running `bitnami/redis` with the install-time passwords (`helm upgrade` of the Redis release) puts the old passwords back: take the current ones from `<fullname>-credentials` first.
+**Bundled PostgreSQL and Redis.** `CREDENTIAL_ROTATION=true ./scripts/install.sh`, on a working install with `KEEP_SETTINGS=false` (see [Upgrading](#upgrading)), turns rotation on and sets the admin Secrets (`<release>-postgresql`, `<release>-redis`) and the Redis ACL file. Bitnami Redis rebuilds its ACL file at every start from `<release>-redis-acl` (Secret, chart 27 and later) or `<release>-redis-configuration` (ConfigMap, earlier charts). The job writes the rotated passwords into that object as SHA-256 hashes, so a Redis restart keeps them. It writes both passwords before the switch and only the new one after it, so a restart at any point accepts the credential the pods use. Re-running `bitnami/redis` with the install-time passwords (`helm upgrade` of the Redis release) puts the old passwords back, and the running pods are refused. `scripts/install.sh` takes the current ones. For your own `helm upgrade` of the Redis release, write them into its values first:
+
+```bash
+helm get values evtivity-redis -n evtivity -o yaml > redis.yaml
+for user in API OCPP OCPI WORKER CSS; do
+  kubectl get secret evtivity-credentials -n evtivity -o jsonpath="{.data.REDIS_URL_$user}" | base64 -d; echo
+done
+```
+
+Each line is `redis://<user>:<password>@<host>`. Put every password into `auth.acl.users` of `redis.yaml`. Then run the `helm upgrade` with `-f redis.yaml` in place of `--reset-then-reuse-values`, and delete the file.
 
 **External PostgreSQL.** Give the job a user that can create roles and grant `groupRole`: a superuser, or a role with `CREATEROLE` that has `ADMIN` on `groupRole` and owns or is granted the owner role (on Amazon RDS, the master user). Store its password in a Secret and set `credentialRotation.database.admin.*`. The admin password itself is not rotated.
 
@@ -452,7 +471,7 @@ The install script generates self-signed certificates automatically. The server 
 OCPP_TLS_HOSTS=ocpp.example.com OCPP_TLS_IPS=203.0.113.10 ./scripts/install.sh
 ```
 
-A second run keeps the certificate and its CA, so stations and Local Controllers that trust the CA stay connected. A run with `OCPP_TLS_HOSTS` or `OCPP_TLS_IPS` creates a new CA and certificate: install the new CA on the stations and controllers afterwards.
+A second run keeps the certificate and its CA, so stations and Local Controllers that trust the CA stay connected. On a working install, a run with `KEEP_SETTINGS=false` and `OCPP_TLS_HOSTS` or `OCPP_TLS_IPS` creates a new CA and certificate: install the new CA on the stations and controllers afterwards.
 
 Check the names with `kubectl get secret evtivity-ocpp-tls -n evtivity -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -text`.
 
@@ -506,7 +525,9 @@ With the option on, every component runs under a service account of its own, `<r
 
 ##### Turn It On or Off
 
-A pod outside the mesh cannot reach a pod that accepts encrypted connections only. So a running install changes in two steps, in both directions. `scripts/install.sh` does both, together with the databases, when you answer no to "Upgrade and keep all settings?". To keep all settings, use Helm 3.14 or later. The package address with its version works in place of `.`:
+A pod outside the mesh cannot reach a pod that accepts encrypted connections only. So a running install changes in two steps, in both directions. `scripts/install.sh` does both, together with the databases, when you answer no to "Upgrade and keep all settings?". It turns a protection off only when you type `turn off` or set `ENCRYPT_TRAFFIC=false`. To keep all settings, use Helm 3.14 or later. The package address with its version works in place of `.`:
+
+With credential rotation on, the command for Redis would put the passwords of the installation back, and the running pods would be refused. Use the values file with the current passwords from [Credential Rotation](#credential-rotation) ("Bundled PostgreSQL and Redis"), or the script.
 
 ```bash
 # On only, before step 1: put the bundled databases into the mesh. Each restarts once.
@@ -530,11 +551,11 @@ helm upgrade evtivity . -n evtivity --reset-then-reuse-values \
   --set istio.mesh=none --set istio.peerAuthentication.mode=STRICT
 ```
 
-Choose a quiet time to turn it on. The bundled PostgreSQL and Redis restart once, because a pod joins the mesh for good only with a new label. For about a minute (40 seconds in our test) the dashboard, the driver portal and the API show errors, and a station cannot check an RFID card. Sessions that run keep charging. The two steps themselves roll the pods like any upgrade: stations reconnect once in step 1. Turning it off needs no restart of the databases with the commands above. An external PostgreSQL and Redis are not touched.
+Choose a quiet time to turn it on. The bundled PostgreSQL and Redis restart once, because a pod joins the mesh for good only with a new label. For about a minute (40 seconds in our test) the dashboard, the driver portal and the API show errors, and a station cannot check an RFID card. Sessions that run keep charging. The two steps themselves roll the pods like any upgrade: stations reconnect once in step 1. An external PostgreSQL and Redis are not touched.
 
-The databases may stay in the mesh when you turn the encryption off: without rules they accept every connection, as before. Later upgrades keep the option.
+Turning it off leaves the databases in the mesh, so they do not restart: without rules they accept every connection, as before. Keep ztunnel running as long as they are there. To take them out, run the commands for the databases again with `dataplane-mode=none`.
 
-The chart refuses the upgrade when you skip step 1. `helm template` and Argo CD cannot read the cluster, so there the check does not run.
+Later upgrades keep the option. The chart refuses the upgrade when you skip step 1, and it refuses `STRICT` while a bundled database is outside the mesh. `helm template` and Argo CD cannot read the cluster, so there the check does not run.
 
 `helm rollback` runs no check. Roll back to a revision without encryption freely. To return to a revision with `STRICT` from one without encryption, run the two steps instead.
 
@@ -571,6 +592,8 @@ networkPolicy:
 ```
 
 The Bitnami PostgreSQL and Redis charts render a network policy that admits everyone on the database port. Network policies add up, so the script turns theirs off. To turn the policies on for a working install and keep all settings (off: `false` in the last command):
+
+With credential rotation on, the command for Redis would put the passwords of the installation back, and the running pods would be refused. Use the values file with the current passwords from [Credential Rotation](#credential-rotation) ("Bundled PostgreSQL and Redis"), or the script.
 
 ```bash
 helm upgrade evtivity-postgresql postgresql --repo https://charts.bitnami.com/bitnami --version 18.12.4 \

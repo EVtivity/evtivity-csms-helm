@@ -80,14 +80,18 @@ Traffic between the services: encrypted, and each service accepts only the calle
 WARNING: the traffic between the services is NOT protected yet. The pods join the mesh, but unencrypted
 connections and unknown callers are still accepted. Once every pod is ready, upgrade with
 istio.peerAuthentication.mode=STRICT (to turn it on) or istio.mesh=none (to turn it off).
+{{- with (include "evtivity-csms.meshState" . | fromYaml).databasesOutside }}
+Not in the mesh: {{ join " and " . }}. Give the bundled databases the label first
+(README, "Turn It On or Off").
+{{- end }}
 {{- end }}
 {{- if not (and $bundled.postgresql $bundled.redis) }}
 An external PostgreSQL or Redis is not covered: use TLS for its connections.
 {{- end }}
-{{- else if include "evtivity-csms.sidecarNamespace" . }}
+{{- else if include "evtivity-csms.keepsEarlierRules" . }}
 
-Traffic between the services: Istio injects sidecars into this namespace, so the chart keeps the
-rules of earlier releases for them. It supports istio.mesh=ambient as the way forward, which also
+Traffic between the services: you put the pods into the mesh of Istio yourself, so the chart keeps
+the rules of earlier releases for them. It supports istio.mesh=ambient as the way forward, which also
 covers PostgreSQL, Redis and the jobs (README, "Traffic Between the Services").
 {{- else if (.Values.networkPolicy | default dict).enabled }}
 

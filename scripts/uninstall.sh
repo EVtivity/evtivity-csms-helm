@@ -3,10 +3,11 @@ set -euo pipefail
 
 RELEASE="evtivity"
 NAMESPACE="evtivity"
+# shellcheck source=SCRIPTDIR/lib.sh
+source "$(dirname "$0")/lib.sh"
 
-read -rp "Uninstall '$RELEASE' (including PostgreSQL and Redis) from namespace '$NAMESPACE'? (y/n) " confirm
-
-if [ "$confirm" != "y" ]; then
+confirm="$(ask_yes_no "Uninstall '$RELEASE' (including PostgreSQL and Redis) from namespace '$NAMESPACE'?" n)"
+if [ "$confirm" != "true" ]; then
   echo "Aborted."
   exit 1
 fi
@@ -29,9 +30,8 @@ echo "Uninstalled all releases from $NAMESPACE."
 echo "Istio or Envoy Gateway stays, because other applications may use it. To remove an Istio that install.sh installed:"
 echo "  for name in ztunnel istio-cni istiod istio-base; do helm uninstall \$name --namespace istio-system; done"
 
-read -rp "Delete persistent volume claims (all data will be lost)? (y/n) " delete_pvcs
-
-if [ "$delete_pvcs" = "y" ]; then
+delete_pvcs="$(ask_yes_no "Delete persistent volume claims (all data will be lost)?" n)"
+if [ "$delete_pvcs" = "true" ]; then
   kubectl delete pvc --all -n "$NAMESPACE" 2>/dev/null || echo "No PVCs found."
   echo "Deleted all PVCs from $NAMESPACE."
 fi

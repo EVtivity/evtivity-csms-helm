@@ -150,6 +150,11 @@ test('both kinds of rules follow the values, with no rule for a service that is 
   // Without a gateway its rows go: an empty list of callers would admit everyone.
   assert.deepEqual(meshRows(render({ ...MESH, 'gatewayAPI.enabled': false })), ['api:7102 < portal worker', 'csms', 'ocpp:7103 < worker', 'portal', 'worker']);
   assert.ok(meshRows(render({ ...BUNDLED, ...MESH, 'api.port': 8102 })).includes('api:8102 < gateway portal worker'));
+  // The same when the user brings a Gateway but names none.
+  const unnamed = { 'gatewayAPI.gateway.create': false, 'api.env.trustProxy': '10.0.0.0/8' };
+  for (const rows of [meshRows(render({ ...MESH, ...unnamed })), policyRows(render({ ...POLICIES, ...unnamed }))]) {
+    assert.deepEqual(rows, ['api:7102 < portal worker', 'csms', 'ocpp:7103 < worker', 'portal', 'worker']);
+  }
   // An external database has no pod to protect.
   assert.ok(!meshRows(render({ ...EVERYTHING, ...MESH, 'dependencies.postgresHost': 'db.example.com' })).some((r) => r.startsWith('postgresql')));
 });
@@ -304,31 +309,65 @@ test('the install notes say whether the traffic is protected', (t) => {
   assert.match(notes(MESH), /external PostgreSQL or Redis is not covered: use TLS/);
 });
 
-test('an upgrade keeps the rules of a namespace with Istio sidecars', (t) => {
+test('an upgrade keeps the earlier rules where the operator put the pods into a mesh', (t) => {
   const istio = { ...EVERYTHING, 'istio.enabled': true };
   const kinds = ['AuthorizationPolicy', 'PeerAuthentication'];
-  for (const labels of [{ 'istio-injection': 'enabled' }, { 'istio.io/rev': 'stable' }]) {
-    const dir = chartCopy(t, { Namespace: { metadata: { labels } } });
-    const docs = renderCopy(istio, dir);
+  const gateway = 'cluster.local/ns/ns/sa/t-istio';
+  const pod = 'cluster.local/ns/ns/sa/default';
+  const namespace = (labels) => chartCopy(t, { Namespace: { metadata: { labels } } });
+  const sidecars = [{ 'istio-injection': 'enabled' }, { 'istio.io/rev': 'stable' }].map((labels) => [istio, namespace(labels)]);
+  for (const [values, dir] of [
+    ...sidecars,
+    [istio, namespace({ 'istio.io/dataplane-mode': 'ambient' })],
+    // What helm template and Argo CD can see: the values alone.
+    [{ ...istio, 'istio.keepEarlierRules': true }, chartCopy(t)],
+    [{ ...istio, 'worker.podAnnotations.sidecar\\.istio\\.io/inject': true }, chartCopy(t)],
+  ]) {
+    const docs = renderCopy(values, dir);
     assert.deepEqual(ofKind(docs, 'PeerAuthentication').map((d) => [d.metadata.name, d.spec]), [['t', { mtls: { mode: 'STRICT' } }]]);
     const rules = Object.fromEntries(ofKind(docs, 'AuthorizationPolicy').map((d) => [d.metadata.name, d.spec.rules[0].from.map((f) => f.source.principals.join())]));
-    const gateway = 'cluster.local/ns/ns/sa/t-istio';
-    const pod = 'cluster.local/ns/ns/sa/default';
     assert.deepEqual(rules, {
       't-api': [gateway], 't-ocpp': [gateway, pod], 't-ocpi': [gateway, pod], 't-csms': [gateway], 't-portal': [gateway],
       't-css': [gateway], 't-ocpi-sim': [gateway], 't-ocpi-cpo-sim': [gateway],
     });
     // The rules name the account default, so the pods must keep it.
     for (const [d, pt] of pods(docs)) if (d.kind === 'Deployment' && d.metadata.name !== 't-alloy') assert.equal(pt.spec.serviceAccountName, undefined);
-    assert.match(notesOf(docs), /keeps the\s+rules of earlier releases[\s\S]*istio\.mesh=ambient as the way forward/);
-    assert.ok(!renderCopy(EVERYTHING, dir).some((d) => kinds.includes(d.kind)));
-    const both = template({ ...istio, ...MESH }, dir);
+    assert.match(notesOf(docs), /keeps\s+the rules of earlier releases[\s\S]*istio\.mesh=ambient as the way forward/);
+    assert.ok(!renderCopy({ ...values, 'istio.enabled': false }, dir).some((d) => kinds.includes(d.kind)));
+  }
+  for (const [values, dir] of sidecars) {
+    const both = template({ ...values, ...MESH }, dir);
     assert.notEqual(both.status, 0);
     assert.match(both.stderr, /still injects sidecars into the namespace ns/);
   }
-  for (const labels of [{}, { 'istio-injection': 'disabled' }, { 'istio-injection': 'disabled', 'istio.io/rev': 'stable' }]) {
-    assert.ok(!renderCopy(istio, chartCopy(t, { Namespace: { metadata: { labels } } })).some((d) => kinds.includes(d.kind)));
+  for (const labels of [{}, { 'istio-injection': 'disabled' }, { 'istio-injection': 'disabled', 'istio.io/rev': 'stable' }, { 'istio.io/dataplane-mode': 'none' }]) {
+    assert.ok(!renderCopy(istio, namespace(labels)).some((d) => kinds.includes(d.kind)));
   }
+});
+
+test('never renders STRICT while a bundled database is outside the mesh', (t) => {
+  const database = (name, labels, phase = 'Running') => ({
+    metadata: { name: `t-${name}-0`, labels: { 'app.kubernetes.io/instance': `t-${name}`, 'app.kubernetes.io/name': name, ...labels } },
+    status: { phase },
+  });
+  const inMesh = { 'istio.io/dataplane-mode': 'ambient' };
+  const cluster = (...items) => chartCopy(t, { Pod: { items } });
+  for (const flags of [[], ['--is-upgrade']]) {
+    const outside = cluster(database('postgresql', inMesh), database('redis', {}));
+    const strict = template({ ...BUNDLED, ...MESH }, outside, flags);
+    assert.match(strict.stderr, /t-redis-0 is not in the mesh, so its connections would not be encrypted/);
+    const open = { ...BUNDLED, ...MESH, 'istio.peerAuthentication.mode': 'PERMISSIVE' };
+    assert.match(notesOf(renderCopy(open, outside)), /Not in the mesh: t-redis-0\./);
+    assert.equal(template({ ...BUNDLED, ...MESH }, cluster(database('postgresql', inMesh), database('redis', inMesh)), flags).status, 0);
+    // Only the databases this release uses count.
+    assert.equal(template({ ...BUNDLED, ...MESH, 'dependencies.redisHost': 'cache.example.com' }, outside, flags).status, 0);
+  }
+});
+
+test('takes only the Services of the namespace for the bundled databases', () => {
+  const listeners = (host) => meshRows(render({ ...MESH, 'dependencies.postgresHost': host })).filter((r) => r.startsWith('postgresql')).length;
+  for (const host of ['t-postgresql', 't-postgresql.ns', 't-postgresql.ns.svc', 't-postgresql.ns.svc.cluster.local']) assert.equal(listeners(host), 1, host);
+  for (const host of ['t-postgresql.example.com', 't-postgresql.other', 't-postgresql.other.svc', 'x-t-postgresql', '']) assert.equal(listeners(host), 0, host);
 });
 
 test('refuses to turn the encryption on or off in one step', (t) => {

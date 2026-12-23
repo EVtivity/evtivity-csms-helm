@@ -32,7 +32,7 @@ for option in istio.enabled=false istio.enabled=true,istio.mesh=ambient networkP
   cmp "$TMP/checkout.yaml" "$TMP/package.yaml"
 done
 
-for file in scripts/install.sh scripts/uninstall.sh redis/acl-rules.conf README.md LICENSE.md; do
+for file in scripts/install.sh scripts/uninstall.sh scripts/lib.sh redis/acl-rules.conf README.md LICENSE.md; do
   [ -f "$PACKAGE/$file" ] || { echo "missing in the package: $file"; exit 1; }
 done
 for file in node_modules test .github .husky package.json scripts/render-checks.mjs; do

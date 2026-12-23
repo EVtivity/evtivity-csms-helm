@@ -1,8 +1,8 @@
 {{- /*
-The rules of earlier releases, unchanged, for a namespace whose operator injects Istio sidecars:
-there they work, and an upgrade must not remove them. Without sidecars they have no effect.
+The rules of releases up to 0.1.56, unchanged, for an operator who put the pods into a mesh without
+this chart (evtivity-csms.keepsEarlierRules): there they work, and an upgrade must not remove them.
 */}}
-{{- if include "evtivity-csms.sidecarNamespace" . }}
+{{- if include "evtivity-csms.keepsEarlierRules" . }}
 apiVersion: security.istio.io/v1
 kind: PeerAuthentication
 metadata:
@@ -13,7 +13,7 @@ spec:
   mtls:
     mode: {{ .Values.istio.peerAuthentication.mode }}
 {{- end }}
-{{- if include "evtivity-csms.sidecarNamespace" . }}
+{{- if include "evtivity-csms.keepsEarlierRules" . }}
 {{- $fullname := include "evtivity-csms.fullname" . }}
 {{- $namespace := .Release.Namespace }}
 {{- $gatewayPrincipal := printf "cluster.local/ns/%s/sa/%s-istio" $namespace $fullname }}

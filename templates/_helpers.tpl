@@ -93,8 +93,8 @@ ambient
 
 {{/*
 "true" when Istio injects sidecars into the namespace of the release, by a label the operator set
-(istio-injection=enabled or istio.io/rev), and istio.mesh is off. Empty where the chart cannot read
-the cluster (helm template, Argo CD).
+(istio-injection=enabled or istio.io/rev). Empty where the chart cannot read the cluster (helm
+template, Argo CD).
 */}}
 {{- define "evtivity-csms.injectsSidecars" -}}
 {{- $namespace := lookup "v1" "Namespace" "" .Release.Namespace | default dict -}}
@@ -103,10 +103,53 @@ the cluster (helm template, Argo CD).
 true
 {{- end -}}
 {{- end }}
-{{- define "evtivity-csms.sidecarNamespace" -}}
+
+{{/*
+"true" while the rules of releases up to 0.1.56 must stay (templates/istio/earlier-rules.yaml): the
+operator put the pods into a mesh without this chart, so these rules work. By a label of the
+namespace (sidecars, or istio.io/dataplane-mode=ambient), by a sidecar annotation in the pod
+annotations of the values, or by istio.keepEarlierRules, for helm template and Argo CD, which cannot
+read the namespace.
+*/}}
+{{- define "evtivity-csms.keepsEarlierRules" -}}
+{{- $keep := dig "keepEarlierRules" false (.Values.istio | default dict) -}}
 {{- if and .Values.istio.enabled (not (include "evtivity-csms.mesh" .)) -}}
-{{- include "evtivity-csms.injectsSidecars" . -}}
+{{- $namespace := lookup "v1" "Namespace" "" .Release.Namespace | default dict -}}
+{{- $labels := dig "metadata" "labels" dict $namespace | default dict -}}
+{{- $annotated := false -}}
+{{- range list "api" "ocpp" "ocpi" "worker" "css" "csms" "portal" "ocpiSim" "ocpiCpoSim" -}}
+{{- if eq (get ((index $.Values .).podAnnotations | default dict) "sidecar.istio.io/inject" | toString) "true" }}{{ $annotated = true }}{{ end -}}
 {{- end -}}
+{{- if or $keep $annotated (include "evtivity-csms.injectsSidecars" .) (eq (get $labels "istio.io/dataplane-mode" | toString) "ambient") -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+What the cluster holds, for the switch guard and the install notes, as YAML: podsOutside, the running
+pods of this release that are not in the ambient mesh, and databasesOutside, the bundled PostgreSQL
+and Redis pods in use that are not. Empty where the chart cannot read the cluster.
+*/}}
+{{- define "evtivity-csms.meshState" -}}
+{{- $on := include "evtivity-csms.activeComponents" . | fromYaml -}}
+{{- $podsOutside := list -}}
+{{- $databasesOutside := list -}}
+{{- range $pod := (lookup "v1" "Pod" .Release.Namespace "").items -}}
+{{- $labels := .metadata.labels | default dict -}}
+{{- $instance := get $labels "app.kubernetes.io/instance" -}}
+{{- if and (eq (dig "status" "phase" "" $pod) "Running") (ne (get $labels "istio.io/dataplane-mode") "ambient") -}}
+{{- if and (eq $instance $.Release.Name) (eq (get $labels "app.kubernetes.io/part-of") "evtivity-csms") -}}
+{{- $podsOutside = append $podsOutside .metadata.name -}}
+{{- end -}}
+{{- range $name := list "postgresql" "redis" -}}
+{{- if and (get $on $name) (eq $instance (printf "%s-%s" $.Release.Name $name)) (eq (get $labels "app.kubernetes.io/name") $name) -}}
+{{- $databasesOutside = append $databasesOutside $pod.metadata.name -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml (dict "podsOutside" $podsOutside "databasesOutside" $databasesOutside) -}}
 {{- end }}
 
 {{/*
@@ -652,9 +695,9 @@ an upgrade applies its rules, so they always count.
 
 {{/*
 Which pod may call which, the one source of the AuthorizationPolicies (istio.mesh) and the
-NetworkPolicies (networkPolicy.enabled, for Envoy Gateway). YAML: "listeners", one entry per pod that listens, each with
-the component and its "ports": the container port and the callers, or "everyone". A caller is a
-component, or "gateway". A listener without a port here refuses every caller (health ports: only
+NetworkPolicies (networkPolicy.enabled, for Envoy Gateway). YAML: "listeners", one entry per pod
+that listens, each with the component and its "ports": the container port and the callers, or
+"everyone". A caller is a component, or "gateway". A listener without a port here refuses every caller (health ports: only
 the kubelet reads them, which neither kind of rule stops). Disabled components do not appear.
 */}}
 {{- define "evtivity-csms.connections" -}}
@@ -714,10 +757,13 @@ the kubelet reads them, which neither kind of rule stops). Disabled components d
 
 {{/*
 "true" when a dependencies host is the Service of the PostgreSQL or Redis that scripts/install.sh
-installs beside this release: <release>-postgresql, <release>-redis-master.
+installs beside this release (<release>-postgresql, <release>-redis-master), under any of its names
+inside the cluster. A public name that only starts the same is an external server.
 */}}
 {{- define "evtivity-csms.bundled" -}}
-{{- eq (toString .host | splitList "." | first) (printf "%s-%s" .context.Release.Name .name) -}}
+{{- $service := printf "%s-%s" .context.Release.Name .name -}}
+{{- $namespace := .context.Release.Namespace -}}
+{{- has (toString .host) (list $service (printf "%s.%s" $service $namespace) (printf "%s.%s.svc" $service $namespace) (printf "%s.%s.svc.cluster.local" $service $namespace)) -}}
 {{- end }}
 
 {{/*
