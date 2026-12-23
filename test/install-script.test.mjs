@@ -26,9 +26,12 @@ echo "${name} $*" >> "${calls}"
 case "${name} $*" in
   *"${failOn}"*) echo "the cluster said no"; exit 1 ;;
   "kubectl get gatewayclass eg"*) exit 1 ;;
-  "kubectl get secret evtivity-secrets"*|"kubectl get secret evtivity-postgresql"*)
-    [ -z "$STUB_INSTALLED" ] || printf '%s-of-the-first-run-0123456789ab' "$(echo "$*" | sed 's/.*data.\\([A-Za-z_]*\\).*/\\1/')" | base64 ;;
+  "kubectl get secret evtivity-secrets"*|"kubectl get secret evtivity-postgresql"*|"kubectl get secret evtivity-grafana"*)
+    [ -z "$STUB_INSTALLED" ] || printf '%s-of-the-first-run-0123456789ab' "$(echo "$*" | sed 's/.*data.\\([A-Za-z_-]*\\).*/\\1/')" | base64 ;;
   "helm status"*) [ -n "$STUB_INSTALLED" ] || exit 1 ;;
+  "helm history"*)
+    [ -n "$STUB_HISTORY" ] || exit 1
+    printf 'REVISION\\tUPDATED\\tSTATUS\\tCHART\\n1\\tWed Dec 23\\t%s\\tevtivity-csms\\n' "$STUB_HISTORY" ;;
   "kubectl config current-context") echo "$STUB_CONTEXT" ;;
   "kubectl apply -f -") cat >> "${calls}" ;;
 esac
@@ -126,5 +129,24 @@ test('keeps the keys and the database password of the first run', () => {
   assert.match(again.release, /jwtSecret=JWT_SECRET-of-the-first-run/);
   assert.match(again.release, /settingsEncryptionKey=SETTINGS_ENCRYPTION_KEY-of-the-first-run/);
   assert.match(again.release, /databaseUrl=postgres:\/\/evtivity:password-of-the-first-run/);
+  assert.match(again.release, /grafana\.adminPassword=admin-password-of-the-first-run/);
   assert.match(first, /settingsEncryptionKey=[A-Za-z0-9]{32} /);
+});
+
+test('installs again after a first install that failed, so the admin user is created', () => {
+  const run = install(['', '', '', '', ''], { STUB_HISTORY: 'failed', STUB_INSTALLED: '1' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(run.calls.indexOf('helm uninstall evtivity ') > 0);
+  assert.ok(run.calls.indexOf('helm uninstall evtivity ') < run.calls.indexOf('fullnameOverride'));
+  assert.match(run.release, /settingsEncryptionKey=SETTINGS_ENCRYPTION_KEY-of-the-first-run/);
+  assert.match(run.stdout, /Admin password: \w+ \(must be changed/);
+});
+
+test('never removes a working install and prints no password it did not set', () => {
+  for (const status of ['deployed', 'superseded']) {
+    const run = install(['', '', '', '', ''], { STUB_HISTORY: status, STUB_INSTALLED: '1' });
+    assert.equal(run.status, 0, run.stderr);
+    assert.doesNotMatch(run.calls, /helm uninstall/);
+    assert.match(run.stdout, /Admin password: unchanged/);
+  }
 });

@@ -33,7 +33,7 @@ REDIS_PASSWORD="${REDIS_PASSWORD:-$(generate_secret)}"
 JWT_SECRET="${JWT_SECRET:-$(stored_or_new "${RELEASE}-secrets" JWT_SECRET)}"
 SETTINGS_ENCRYPTION_KEY="${SETTINGS_ENCRYPTION_KEY:-$(stored_or_new "${RELEASE}-secrets" SETTINGS_ENCRYPTION_KEY)}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-$(generate_secret)}"
-GRAFANA_ADMIN_PASSWORD="${GRAFANA_ADMIN_PASSWORD:-$(generate_secret)}"
+GRAFANA_ADMIN_PASSWORD="${GRAFANA_ADMIN_PASSWORD:-$(stored_or_new "${RELEASE}-grafana" admin-password)}"
 
 POSTGRES_HOST="${POSTGRES_HOST:-}"
 POSTGRES_PORT="${POSTGRES_PORT:-5432}"
@@ -550,6 +550,18 @@ fi
 
 # --- Install EVtivity CSMS ---
 echo "Installing EVtivity CSMS..."
+# The admin user comes from a hook that runs on an install only. After a first install that failed,
+# a second run would count as an upgrade and end without an admin user: remove the failed release,
+# so this run installs again. The database, the passwords and the keys above stay.
+INSTALLED=false
+if history="$(helm history "$RELEASE" --namespace "$NAMESPACE" 2>/dev/null)"; then
+  if printf '%s\n' "$history" | grep -Eq '[[:space:]](deployed|superseded)[[:space:]]'; then
+    INSTALLED=true
+  else
+    echo "Removing the first install, which did not finish..."
+    quiet helm uninstall "$RELEASE" --namespace "$NAMESPACE" --wait
+  fi
+fi
 # --wait: the migration is a pre-install hook, so the pods start on a migrated
 # schema. It also waits for the ocpp-tls LoadBalancer address: a cluster without
 # a load balancer provider (kind, minikube without metallb or tunnel) needs one,
@@ -599,7 +611,11 @@ helm upgrade --install "$RELEASE" "$CHART_DIR" \
   ${ROTATION_ARGS[@]+"${ROTATION_ARGS[@]}"}
 echo "EVtivity CSMS ready."
 echo "Admin email: admin@evtivity.local"
-echo "Admin password: $ADMIN_PASSWORD (must be changed on first login)"
+if [ "$INSTALLED" = "true" ]; then
+  echo "Admin password: unchanged"
+else
+  echo "Admin password: $ADMIN_PASSWORD (must be changed on first login)"
+fi
 if [ "$MONITORING_ENABLED" = "true" ]; then echo "Grafana admin password: $GRAFANA_ADMIN_PASSWORD"; fi
 
 echo ""
