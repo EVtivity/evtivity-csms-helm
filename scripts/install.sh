@@ -937,8 +937,9 @@ EOF
 fi
 
 # The Secrets below need the namespace, also with external databases, where no Helm step made it yet.
+read_cluster kubectl get namespace "$NAMESPACE" --ignore-not-found -o name
 CHANGED=true
-kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f - > /dev/null
+[ -n "$FOUND" ] || kubectl create namespace "$NAMESPACE" > /dev/null
 # A new domain that is checked over HTTP cannot have its certificate yet, so a first install goes on.
 if [ "$INSTALLED" = "false" ] && [ -n "${TLS_ISSUER:-}" ]; then
   request_certificate

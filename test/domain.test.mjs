@@ -191,7 +191,7 @@ test('the notes and warnings name how stations connect', () => {
   assert.match(plain, /ws:\/\/ocpp\.evtivity\.local\/<stationId> \(no TLS/);
   assert.doesNotMatch(plain, /wss:\/\/ocpp\./);
   const both = notes(HTTPS, json('gatewayAPI.ocppHttpHosts', ['ocpp']));
-  assert.match(both, /https:\/\/csms\.charging\.example\.com/);
+  assert.match(both, /Host names .*\n  - csms\.charging\.example\.com\n/);
   assert.match(both, /wss:\/\/ocpp\.charging\.example\.com\/<stationId> \(recommended\)/);
   assert.match(both, /WARNING: stations may connect without TLS to ws:\/\/ocpp\.charging\.example\.com\.\nThe password/);
   assert.doesNotMatch(both, /no HTTPS listener/);

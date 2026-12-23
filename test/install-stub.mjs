@@ -35,6 +35,7 @@ installed() { [ "$(has history)" != none ]; }
 if [ "$tool $*" = "$STUB_UNREADABLE" ]; then echo "the cluster said no" >&2; exit 1; fi
 case "$tool $*" in
   *"$STUB_FAIL"*) echo "the cluster said no"; exit 1 ;;
+  "kubectl get namespace"*) ! installed || echo namespace ;;
   "kubectl get crd certificates.cert-manager.io"*) echo "\${STUB_CERT_MANAGER-crd}" ;;
   "kubectl get crd"*) echo crd ;;
   "kubectl get gateways.gateway"*spec*) echo "$STUB_PROTOCOLS" ;;

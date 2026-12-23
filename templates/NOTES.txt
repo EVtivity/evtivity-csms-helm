@@ -8,9 +8,9 @@ EVtivity CSMS has been deployed.
 Gateway "{{ include "evtivity-csms.fullname" . }}" created with class "{{ .Values.gatewayAPI.gateway.gatewayClassName }}".
 {{- end }}
 
-Addresses (point their DNS records to the address of the gateway):
+Host names (point their DNS records to the address of the gateway):
 {{- range $gw.routes }}{{ if .host }}
-  - {{ $gw.scheme }}://{{ .host }}
+  - {{ .host }}
 {{- end }}{{ end }}
 {{- end }}
 
