@@ -20,7 +20,7 @@ quiet() {
   fi
 }
 
-POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(generate_secret)}"
+POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-}"
 REDIS_PASSWORD="${REDIS_PASSWORD:-$(generate_secret)}"
 JWT_SECRET="${JWT_SECRET:-$(generate_secret)}"
 SETTINGS_ENCRYPTION_KEY="${SETTINGS_ENCRYPTION_KEY:-$(generate_secret)}"
@@ -33,13 +33,6 @@ POSTGRES_DB="${POSTGRES_DB:-evtivity}"
 POSTGRES_USER="${POSTGRES_USER:-evtivity}"
 REDIS_HOST="${REDIS_HOST:-}"
 REDIS_PORT="${REDIS_PORT:-6379}"
-
-# The chart refuses shorter keys. Checked here, before anything is installed.
-if [ "${#JWT_SECRET}" -lt 32 ] || [ "${#SETTINGS_ENCRYPTION_KEY}" -lt 32 ]; then
-  echo "Error: JWT_SECRET and SETTINGS_ENCRYPTION_KEY need at least 32 characters each."
-  echo "Create one with: openssl rand -hex 32"
-  exit 1
-fi
 
 # Bitnami chart versions of the bundled PostgreSQL and Redis, tested with this
 # chart. Redis 25.5.3 is the newest chart before 27 (no 26 was published). From
@@ -130,11 +123,20 @@ case "$GATEWAY_CHOICE" in
 esac
 
 # --- Install bundled PostgreSQL and Redis? ---
-read -r -p "Install bundled PostgreSQL? (y/n) [y]: " INSTALL_POSTGRES
-INSTALL_POSTGRES="${INSTALL_POSTGRES:-y}"
+# A host set in the environment names an external server, so there is nothing to ask.
+if [ -n "$POSTGRES_HOST" ]; then
+  INSTALL_POSTGRES=n
+else
+  read -r -p "Install bundled PostgreSQL? (y/n) [y]: " INSTALL_POSTGRES
+  INSTALL_POSTGRES="${INSTALL_POSTGRES:-y}"
+fi
 
-read -r -p "Install bundled Redis? (y/n) [y]: " INSTALL_REDIS
-INSTALL_REDIS="${INSTALL_REDIS:-y}"
+if [ -n "$REDIS_HOST" ]; then
+  INSTALL_REDIS=n
+else
+  read -r -p "Install bundled Redis? (y/n) [y]: " INSTALL_REDIS
+  INSTALL_REDIS="${INSTALL_REDIS:-y}"
+fi
 
 # --- Credential rotation (opt in) ---
 # CREDENTIAL_ROTATION=true turns on the rotation CronJob (README, "Credential
@@ -185,6 +187,7 @@ fi
 # Connection details of external servers. A host set in the environment skips the questions.
 if [ "$INSTALL_POSTGRES" = "y" ]; then
   POSTGRES_HOST="${RELEASE}-postgresql"
+  POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(generate_secret)}"
 elif [ -z "$POSTGRES_HOST" ]; then
   read -r -p "PostgreSQL host: " POSTGRES_HOST
   read -r -p "PostgreSQL port [$POSTGRES_PORT]: " answer
@@ -193,7 +196,9 @@ elif [ -z "$POSTGRES_HOST" ]; then
   POSTGRES_DB="${answer:-$POSTGRES_DB}"
   read -r -p "PostgreSQL user [$POSTGRES_USER]: " answer
   POSTGRES_USER="${answer:-$POSTGRES_USER}"
-  read -r -s -p "PostgreSQL password: " POSTGRES_PASSWORD
+fi
+if [ -z "$POSTGRES_PASSWORD" ]; then
+  read -r -s -p "Password of PostgreSQL user '$POSTGRES_USER': " POSTGRES_PASSWORD
   echo ""
 fi
 DATABASE_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}"
@@ -208,6 +213,23 @@ fi
 
 if [ -z "$POSTGRES_HOST" ] || [ -z "$REDIS_HOST" ]; then
   echo "Error: an external PostgreSQL and Redis each need a host name."
+  exit 1
+fi
+
+# The password becomes part of a URL and of a Helm --set value.
+case "$POSTGRES_PASSWORD" in
+  "" | *[!A-Za-z0-9._~%-]*)
+    echo "Error: the PostgreSQL password may hold only letters, digits and . _ ~ -"
+    echo "Write any other character percent-encoded, for example %40 for @."
+    exit 1
+    ;;
+esac
+
+# The chart refuses shorter keys on a new install. An existing release keeps the keys it has.
+if { [ "${#JWT_SECRET}" -lt 32 ] || [ "${#SETTINGS_ENCRYPTION_KEY}" -lt 32 ]; } &&
+  ! helm status "$RELEASE" --namespace "$NAMESPACE" > /dev/null 2>&1; then
+  echo "Error: JWT_SECRET and SETTINGS_ENCRYPTION_KEY need at least 32 characters each."
+  echo "Create one with: openssl rand -hex 32"
   exit 1
 fi
 
@@ -270,8 +292,8 @@ echo ""
 
 if [ "$GATEWAY_CLASS" = "istio" ]; then
   # --- Install Istio ---
-  # Installed with Helm or with istioctl: the second leaves no Helm release, only the deployment.
-  if ! kubectl get deployment istiod --namespace istio-system > /dev/null 2>&1; then
+  # Installed with Helm or with istioctl, which leaves no Helm release, also under a revision name.
+  if [ -z "$(kubectl get deployment -l app=istiod --namespace istio-system -o name 2>/dev/null)" ]; then
     echo "Installing Istio..."
     helm repo add istio https://istio-release.storage.googleapis.com/charts
     helm repo update istio

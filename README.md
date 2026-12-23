@@ -66,13 +66,13 @@ JWT_SECRET="$(openssl rand -hex 32)" SETTINGS_ENCRYPTION_KEY="$(openssl rand -he
   POSTGRES_PASSWORD="<password>" REDIS_PASSWORD="<password>" ./scripts/install.sh
 ```
 
-`JWT_SECRET` and `SETTINGS_ENCRYPTION_KEY` need at least 32 characters. Use letters and digits only in the passwords: they become part of a connection URL.
+`JWT_SECRET` and `SETTINGS_ENCRYPTION_KEY` need at least 32 characters. Keep both: a second run of the script needs the same values. With a new `SETTINGS_ENCRYPTION_KEY`, the stored credentials cannot be read. Use letters and digits only in the passwords: they become part of a connection URL.
 
 The bundled PostgreSQL and Redis use pinned Bitnami chart versions that were tested with this chart (PostgreSQL 18.12.4, Redis 25.5.3). `POSTGRES_CHART_VERSION` and `REDIS_CHART_VERSION` override them. Redis chart 27 and later do not start with the per-service ACL users: they mount the ACL file into a read-only configuration volume.
 
 The script installs the CSMS chart with `helm upgrade --install --wait` (timeout `CSMS_WAIT_TIMEOUT`, default `15m`). Helm then also waits for the OCPP TLS LoadBalancer to get an address. On a cluster without a load balancer provider (kind, or minikube without `minikube tunnel` or the metallb addon), set `CSMS_WAIT=false`.
 
-To use external databases instead of bundled ones, answer `n` to the PostgreSQL or Redis question. The script then asks for the connection details. It skips the questions of a server whose host is set in the environment:
+To use external databases instead of bundled ones, answer `n` to the PostgreSQL or Redis question. The script then asks for the connection details. A server whose host is set in the environment counts as external, and the script asks only for its missing passwords:
 
 ```bash
 POSTGRES_HOST=db.example.com POSTGRES_PASSWORD="<password>" REDIS_HOST=redis.example.com ./scripts/install.sh

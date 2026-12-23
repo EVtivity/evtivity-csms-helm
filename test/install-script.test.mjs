@@ -24,6 +24,7 @@ echo "${name} $*" >> "${calls}"
 case "${name} $*" in
   *"${failOn}"*) echo "the cluster said no"; exit 1 ;;
   "kubectl get gatewayclass eg"*) exit 1 ;;
+  "helm status"*) [ -n "$STUB_INSTALLED" ] || exit 1 ;;
   "kubectl config current-context") echo "$STUB_CONTEXT" ;;
   "kubectl apply -f -") cat >> "${calls}" ;;
 esac
@@ -67,11 +68,35 @@ test('stops without a host for an external server', () => {
 
 test('refuses a short key before it installs anything', () => {
   for (const name of ['JWT_SECRET', 'SETTINGS_ENCRYPTION_KEY']) {
-    const run = install([], { [name]: 'mysecret' });
+    const run = install(['', '', '', '', ''], { [name]: 'mysecret' });
     assert.equal(run.status, 1);
     assert.match(run.stdout, /at least 32 characters/);
-    assert.equal(run.calls, '');
+    assert.doesNotMatch(run.calls, /install|apply|create/);
+    // An existing release keeps the key it was installed with.
+    const again = install(['', '', '', '', ''], { [name]: 'mysecret', STUB_INSTALLED: '1' });
+    assert.equal(again.status, 0, again.stderr);
   }
+});
+
+test('keeps an external server named in the environment with the default answers', () => {
+  const env = {
+    POSTGRES_HOST: 'db.example.com',
+    POSTGRES_PASSWORD: 'secret',
+    REDIS_HOST: 'cache.example.com',
+  };
+  for (const name of ['API', 'OCPP', 'OCPI', 'WORKER', 'CSS']) env[`REDIS_${name}_PASSWORD`] = 'p';
+  const run = install(['', '', ''], env);
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.release, /secrets\.databaseUrl=postgres:\/\/evtivity:secret@db\.example\.com:5432\/evtivity /);
+  assert.match(run.release, /dependencies\.redisHost=cache\.example\.com /);
+  assert.doesNotMatch(run.calls, /bitnami/);
+});
+
+test('refuses a PostgreSQL password that breaks the connection URL', () => {
+  const run = install(['1', 'n', 'y', 'n', 'n', 'db.example.com', '', '', '', 'p@s,s/w#']);
+  assert.equal(run.status, 1);
+  assert.match(run.stdout, /may hold only letters/);
+  assert.equal(run.calls, '');
 });
 
 test('shows why a step failed', () => {
