@@ -291,7 +291,7 @@ test('an upgrade that keeps the settings refuses every variable it would not app
 test('stops when it cannot read the cluster, whatever it is that it cannot read', async () => {
   const WRITE = /^(helm (upgrade|install|uninstall|repo add)|kubectl (apply|create secret|delete|rollout restart))/;
   // Reads that decide nothing: hints, the version in the last message, the form of a kept certificate.
-  const DECIDES_NOTHING = /config current-context|kubernetes\\\.io\/version|\.data\.tls\\\.crt|^helm version|network-check|get service |status\.(addresses|loadBalancer)|helm list -n/;
+  const DECIDES_NOTHING = /config current-context|kubernetes\\\.io\/version|\.data\.tls\\\.crt|^helm version|network-check|get service |get certificates|status\.(addresses|loadBalancer)|helm list -n/;
   const rotated = { ...ENCRYPTED, rotation: 'true' };
   const scenarios = [
     [[], KEEP, ENCRYPTED],
@@ -299,6 +299,7 @@ test('stops when it cannot read the cluster, whatever it is that it cannot read'
     [['', '', '', '', ''], { ENCRYPT_TRAFFIC: 'true', CREDENTIAL_ROTATION: 'true', REDIS_TLS: 'true', ...AMBIENT_ISTIO }, rotated],
     [['', '', '', '', ''], { ENCRYPT_TRAFFIC: 'true', STUB_NODE: 'n kind://x v1 containerd://2 {}' }, FRESH],
     [['2', '', '', '', ''], { NETWORK_POLICY: 'true', STUB_CHECK: 'Failed' }, { ...RUNNING, policies: 'true' }],
+    [['', '', '', '', ''], { DOMAIN: 'charging.example.com', TLS_ISSUER: 'letsencrypt', STUB_PENDING: '1' }, FRESH],
   ];
   const jobs = [];
   const reads = new Set();
