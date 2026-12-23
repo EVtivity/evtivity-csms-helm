@@ -94,20 +94,11 @@ spec:
         - name: provisioning-alerting
           configMap:
             name: {{ include "evtivity-csms.fullname" . }}-grafana-alerting
+        # No `items` with subfolders: a subfolder of a ConfigMap volume is a symbolic link, which the
+        # Grafana file provisioning does not follow.
         - name: dashboards
           configMap:
             name: {{ include "evtivity-csms.fullname" . }}-grafana-dashboards
-            items:
-              - key: system-metrics.json
-                path: EVtivity Dashboards/system-metrics.json
-              - key: business-metrics.json
-                path: EVtivity Dashboards/business-metrics.json
-              - key: alerts.json
-                path: EVtivity Dashboards/alerts.json
-              {{- if .Values.monitoring.loki.enabled }}
-              - key: logs.json
-                path: EVtivity Logs/logs.json
-              {{- end }}
         - name: data
           persistentVolumeClaim:
             claimName: {{ include "evtivity-csms.fullname" . }}-grafana-data
