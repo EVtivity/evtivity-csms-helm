@@ -9,6 +9,14 @@ generate_secret() {
   openssl rand -base64 32 | tr -d '/+=' | cut -c1-32
 }
 
+# A value of an earlier install, else a new one: a second run must keep the settings key, which the
+# stored credentials need, and the password the database volume was created with.
+stored_or_new() {
+  local value
+  value="$(kubectl get secret "$1" --namespace "$NAMESPACE" -o "jsonpath={.data.$2}" 2>/dev/null | base64 --decode 2>/dev/null || true)"
+  if [ -n "$value" ]; then printf '%s' "$value"; else generate_secret; fi
+}
+
 # Runs an install step without its output and shows the output when the step fails.
 quiet() {
   local log="$WORK_DIR/step.log"
@@ -22,8 +30,8 @@ quiet() {
 
 POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-}"
 REDIS_PASSWORD="${REDIS_PASSWORD:-$(generate_secret)}"
-JWT_SECRET="${JWT_SECRET:-$(generate_secret)}"
-SETTINGS_ENCRYPTION_KEY="${SETTINGS_ENCRYPTION_KEY:-$(generate_secret)}"
+JWT_SECRET="${JWT_SECRET:-$(stored_or_new "${RELEASE}-secrets" JWT_SECRET)}"
+SETTINGS_ENCRYPTION_KEY="${SETTINGS_ENCRYPTION_KEY:-$(stored_or_new "${RELEASE}-secrets" SETTINGS_ENCRYPTION_KEY)}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-$(generate_secret)}"
 GRAFANA_ADMIN_PASSWORD="${GRAFANA_ADMIN_PASSWORD:-$(generate_secret)}"
 
@@ -101,7 +109,7 @@ echo ""
 
 # --- Select Gateway Implementation ---
 echo "Select gateway implementation:"
-echo "  1) Istio - service mesh with mTLS and authorization policies (recommended)"
+echo "  1) Istio - gateway of the Istio service mesh (recommended)"
 echo "  2) Envoy Gateway - lightweight ingress-only routing"
 echo ""
 read -r -p "Choice [1]: " GATEWAY_CHOICE
@@ -187,7 +195,7 @@ fi
 # Connection details of external servers. A host set in the environment skips the questions.
 if [ "$INSTALL_POSTGRES" = "y" ]; then
   POSTGRES_HOST="${RELEASE}-postgresql"
-  POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(generate_secret)}"
+  POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(stored_or_new "${RELEASE}-postgresql" password)}"
 elif [ -z "$POSTGRES_HOST" ]; then
   read -r -p "PostgreSQL host: " POSTGRES_HOST
   read -r -p "PostgreSQL port [$POSTGRES_PORT]: " answer
@@ -295,15 +303,14 @@ if [ "$GATEWAY_CLASS" = "istio" ]; then
   # Installed with Helm or with istioctl, which leaves no Helm release, also under a revision name.
   if [ -z "$(kubectl get deployment -l app=istiod --namespace istio-system -o name 2>/dev/null)" ]; then
     echo "Installing Istio..."
-    helm repo add istio https://istio-release.storage.googleapis.com/charts
-    helm repo update istio
+    ISTIO_CHARTS="https://blob.istio.io/istio-release/charts"
 
-    quiet helm install istio-base istio/base \
+    quiet helm install istio-base base --repo "$ISTIO_CHARTS" \
       --namespace istio-system \
       --create-namespace \
       --wait --timeout 5m
 
-    quiet helm install istiod istio/istiod \
+    quiet helm install istiod istiod --repo "$ISTIO_CHARTS" \
       --namespace istio-system \
       --wait --timeout 5m
 

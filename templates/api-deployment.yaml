@@ -21,7 +21,7 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
       labels:
-        {{- include "evtivity-csms.componentSelectorLabels" (dict "context" . "component" "api") | nindent 8 }}
+        {{- include "evtivity-csms.podLabels" (dict "context" . "component" "api") | nindent 8 }}
     spec:
       automountServiceAccountToken: false
       securityContext:

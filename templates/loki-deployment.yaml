@@ -7,6 +7,10 @@ metadata:
     {{- include "evtivity-csms.componentLabels" (dict "context" . "component" "loki") | nindent 4 }}
 spec:
   replicas: 1
+  # One pod at a time: the old pod holds the volume, and a new one beside it cannot start.
+  strategy:
+    type: Recreate
+    rollingUpdate: null
   selector:
     matchLabels:
       {{- include "evtivity-csms.componentSelectorLabels" (dict "context" . "component" "loki") | nindent 6 }}
@@ -15,7 +19,7 @@ spec:
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/loki-configmap.yaml") . | sha256sum }}
       labels:
-        {{- include "evtivity-csms.componentSelectorLabels" (dict "context" . "component" "loki") | nindent 8 }}
+        {{- include "evtivity-csms.podLabels" (dict "context" . "component" "loki") | nindent 8 }}
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -33,14 +37,14 @@ spec:
               containerPort: 3100
               protocol: TCP
           livenessProbe:
-            httpGet:
-              path: /-/healthy
+            # Loki has no health page of its own; /ready answers 503 while it starts.
+            tcpSocket:
               port: http
             initialDelaySeconds: 10
             periodSeconds: 30
           readinessProbe:
             httpGet:
-              path: /-/ready
+              path: /ready
               port: http
             initialDelaySeconds: 5
             periodSeconds: 10

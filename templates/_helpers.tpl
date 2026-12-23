@@ -60,6 +60,16 @@ app.kubernetes.io/instance: {{ .context.Release.Name }}
 {{- end }}
 
 {{/*
+Pod labels: the selector labels plus the component and the application, for kubectl -l and the
+service label of the logs. Never in a selector, which cannot change on an upgrade.
+*/}}
+{{- define "evtivity-csms.podLabels" -}}
+{{ include "evtivity-csms.componentSelectorLabels" . }}
+app.kubernetes.io/component: {{ .component }}
+app.kubernetes.io/part-of: evtivity-csms
+{{- end }}
+
+{{/*
 Secret name
 */}}
 {{- define "evtivity-csms.secretName" -}}

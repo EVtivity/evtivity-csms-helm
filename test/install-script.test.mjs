@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 
 const script = new URL('../scripts/install.sh', import.meta.url).pathname;
+// Commands that change the cluster.
+const CHANGES = /install|apply|create/;
 const dirs = [];
 after(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
@@ -24,6 +26,8 @@ echo "${name} $*" >> "${calls}"
 case "${name} $*" in
   *"${failOn}"*) echo "the cluster said no"; exit 1 ;;
   "kubectl get gatewayclass eg"*) exit 1 ;;
+  "kubectl get secret evtivity-secrets"*|"kubectl get secret evtivity-postgresql"*)
+    [ -z "$STUB_INSTALLED" ] || printf '%s-of-the-first-run-0123456789ab' "$(echo "$*" | sed 's/.*data.\\([A-Za-z_]*\\).*/\\1/')" | base64 ;;
   "helm status"*) [ -n "$STUB_INSTALLED" ] || exit 1 ;;
   "kubectl config current-context") echo "$STUB_CONTEXT" ;;
   "kubectl apply -f -") cat >> "${calls}" ;;
@@ -63,7 +67,7 @@ test('stops without a host for an external server', () => {
   const run = install(['1', 'n', 'y', 'n', 'n', '', '', '', '', '']);
   assert.equal(run.status, 1);
   assert.match(run.stdout, /need a host name/);
-  assert.equal(run.calls, '');
+  assert.doesNotMatch(run.calls, CHANGES);
 });
 
 test('refuses a short key before it installs anything', () => {
@@ -71,7 +75,7 @@ test('refuses a short key before it installs anything', () => {
     const run = install(['', '', '', '', ''], { [name]: 'mysecret' });
     assert.equal(run.status, 1);
     assert.match(run.stdout, /at least 32 characters/);
-    assert.doesNotMatch(run.calls, /install|apply|create/);
+    assert.doesNotMatch(run.calls, CHANGES);
     // An existing release keeps the key it was installed with.
     const again = install(['', '', '', '', ''], { [name]: 'mysecret', STUB_INSTALLED: '1' });
     assert.equal(again.status, 0, again.stderr);
@@ -96,7 +100,7 @@ test('refuses a PostgreSQL password that breaks the connection URL', () => {
   const run = install(['1', 'n', 'y', 'n', 'n', 'db.example.com', '', '', '', 'p@s,s/w#']);
   assert.equal(run.status, 1);
   assert.match(run.stdout, /may hold only letters/);
-  assert.equal(run.calls, '');
+  assert.doesNotMatch(run.calls, CHANGES);
 });
 
 test('shows why a step failed', () => {
@@ -114,4 +118,13 @@ test('creates the GatewayClass of Envoy Gateway only', () => {
 test('names the tunnel on minikube', () => {
   assert.match(install(['', '', '', '', ''], { STUB_CONTEXT: 'minikube' }).stdout, /minikube tunnel/);
   assert.doesNotMatch(install(['', '', '', '', '']).stdout, /minikube tunnel/);
+});
+
+test('keeps the keys and the database password of the first run', () => {
+  const first = install(['', '', '', '', '']).release;
+  const again = install(['', '', '', '', ''], { STUB_INSTALLED: '1' });
+  assert.match(again.release, /jwtSecret=JWT_SECRET-of-the-first-run/);
+  assert.match(again.release, /settingsEncryptionKey=SETTINGS_ENCRYPTION_KEY-of-the-first-run/);
+  assert.match(again.release, /databaseUrl=postgres:\/\/evtivity:password-of-the-first-run/);
+  assert.match(first, /settingsEncryptionKey=[A-Za-z0-9]{32} /);
 });

@@ -7,6 +7,10 @@ metadata:
     {{- include "evtivity-csms.componentLabels" (dict "context" . "component" "grafana") | nindent 4 }}
 spec:
   replicas: 1
+  # One pod at a time: the old pod holds the volume, and a new one beside it cannot start.
+  strategy:
+    type: Recreate
+    rollingUpdate: null
   selector:
     matchLabels:
       {{- include "evtivity-csms.componentSelectorLabels" (dict "context" . "component" "grafana") | nindent 6 }}
@@ -18,7 +22,7 @@ spec:
         checksum/alerting: {{ include (print $.Template.BasePath "/grafana-alerting-configmap.yaml") . | sha256sum }}
         checksum/secret: {{ include (print $.Template.BasePath "/grafana-secret.yaml") . | sha256sum }}
       labels:
-        {{- include "evtivity-csms.componentSelectorLabels" (dict "context" . "component" "grafana") | nindent 8 }}
+        {{- include "evtivity-csms.podLabels" (dict "context" . "component" "grafana") | nindent 8 }}
     spec:
       automountServiceAccountToken: false
       securityContext:

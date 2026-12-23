@@ -21,11 +21,11 @@ Helm chart for deploying [EVtivity CSMS](https://github.com/EVtivity/evtivity-cs
 ## Quick Start (minikube)
 
 ```bash
-minikube start --cpus=4 --memory=12288
+minikube start --cpus=4 --memory=8192
 ./scripts/install.sh
 ```
 
-12GB is the minimum with all services enabled (monitoring, simulators). Set Docker Desktop memory to at least 14GB (Settings > Resources) to allow headroom for rolling updates. With monitoring and simulators disabled, 8GB is sufficient.
+8 GB is enough for all services, monitoring and simulators included. Give Docker Desktop at least 10 GB (Settings > Resources).
 
 The script installs all dependencies (Istio or Envoy Gateway, PostgreSQL, Redis), generates TLS certificates, and deploys the CSMS.
 
@@ -66,7 +66,7 @@ JWT_SECRET="$(openssl rand -hex 32)" SETTINGS_ENCRYPTION_KEY="$(openssl rand -he
   POSTGRES_PASSWORD="<password>" REDIS_PASSWORD="<password>" ./scripts/install.sh
 ```
 
-`JWT_SECRET` and `SETTINGS_ENCRYPTION_KEY` need at least 32 characters. Keep both: a second run of the script needs the same values. With a new `SETTINGS_ENCRYPTION_KEY`, the stored credentials cannot be read. Use letters and digits only in the passwords: they become part of a connection URL.
+`JWT_SECRET` and `SETTINGS_ENCRYPTION_KEY` need at least 32 characters. A second run of the script keeps the keys and the PostgreSQL password of the first one. Use letters and digits only in the passwords: they become part of a connection URL.
 
 The bundled PostgreSQL and Redis use pinned Bitnami chart versions that were tested with this chart (PostgreSQL 18.12.4, Redis 25.5.3). `POSTGRES_CHART_VERSION` and `REDIS_CHART_VERSION` override them. Redis chart 27 and later do not start with the per-service ACL users: they mount the ACL file into a read-only configuration volume.
 
@@ -393,7 +393,7 @@ The API host also serves the bus depot interface (VDV 463): depot management sys
 
 The install script prompts for gateway implementation:
 
-- **Istio** (default): Service mesh with inter-service mTLS and AuthorizationPolicy
+- **Istio** (default): the gateway of the Istio service mesh
 - **Envoy Gateway**: Lightweight ingress-only routing
 
 To use an existing Gateway:
@@ -438,10 +438,10 @@ The Secret must contain `tls.crt`, `tls.key`, and `ca.crt`.
 
 When Istio is selected:
 
-- **PeerAuthentication**: Enforces mTLS between all pods
+- **PeerAuthentication**: Requires mTLS between pods with an Istio sidecar
 - **AuthorizationPolicy**: Each service only accepts traffic from the Istio gateway
 
-OCPP TLS port (8443) is excluded from the sidecar so stations connect with their own TLS.
+Both apply only to pods with an Istio sidecar. The install script does not add the sidecar, so by default the traffic between the services inside the cluster is neither encrypted nor restricted. Limit it with NetworkPolicies of your cluster where you need that.
 
 ```yaml
 istio:
