@@ -1,4 +1,9 @@
 {{- if and .Values.gatewayAPI.enabled .Values.gatewayAPI.gateway.create }}
+{{- $policy := (.Values.istio | default dict).externalTrafficPolicy | default "" }}
+{{- if not (has $policy (list "" "Cluster" "Local")) }}
+{{- fail (printf "istio.externalTrafficPolicy %q is not supported. Use Local or Cluster, or leave it empty." (toString $policy)) }}
+{{- end }}
+{{- $service := and .Values.istio.enabled (ne $policy "") }}
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
@@ -11,6 +16,13 @@ metadata:
   {{- end }}
 spec:
   gatewayClassName: {{ .Values.gatewayAPI.gateway.gatewayClassName }}
+  {{- if $service }}
+  infrastructure:
+    parametersRef:
+      group: ""
+      kind: ConfigMap
+      name: {{ include "evtivity-csms.fullname" . }}-gateway
+  {{- end }}
   listeners:
     {{- range (include "evtivity-csms.addresses" . | fromYaml).listeners }}
     - name: {{ .name }}
@@ -29,4 +41,18 @@ spec:
         namespaces:
           from: Same
     {{- end }}
+{{- if $service }}
+---
+# Istio merges this into the Service of the gateway.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "evtivity-csms.fullname" . }}-gateway
+  labels:
+    {{- include "evtivity-csms.labels" . | nindent 4 }}
+data:
+  service: |
+    spec:
+      externalTrafficPolicy: {{ $policy }}
+{{- end }}
 {{- end }}

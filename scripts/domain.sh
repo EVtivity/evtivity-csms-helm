@@ -17,11 +17,9 @@ stop() { # stop <line...>: nothing was changed
 }
 upper() { printf '%s' "$1" | tr '[:lower:]' '[:upper:]'; }
 in_list() { case ",$2," in *",$1,"*) return 0 ;; *) return 1 ;; esac; } # in_list <word> <a,b,c>
-domain_asked() {
-  local name
-  for name in $DOMAIN_VARIABLES; do [ -z "${!name:-}" ] || return 0; done
-  return 1
-}
+# What the operator asked for, before anything fills in a default.
+DOMAIN_ASKED=false
+for variable in $DOMAIN_VARIABLES; do [ -z "${!variable:-}" ] || DOMAIN_ASKED=true; done
 # given <form> <variable...>: catches a typing mistake in what the operator set or typed.
 given() {
   local form="$1" pattern is name
@@ -52,14 +50,15 @@ need_host() { # need_host <variable> <value>
 #   CERT_NOW, OCPP_CERT_NOW   the TLS Secrets of the gateway, or nothing
 #   PLAIN_NOW     a,b: the hosts where stations connect without TLS
 #   COOKIES_NOW, RANGE_NOW, OCPP_RANGE_NOW   api.env.cookieDomain, trustProxy, ocpp.env.trustedProxyCidrs
-#   DOMAIN_SET    true when this script set the domain, so its values are passed on every upgrade
+#   DOMAIN_SET    true when this script set the domain
+#   FAILED_GATEWAY   the gatewayAPI values of the newest revision as YAML, when it failed
 #   ROUTES_NOW, LISTENERS_NOW   gatewayAPI.routes and gateway.listeners: chart (none written by hand),
 #                 short (routes that follow the domain), page (as in the documentation), other
 #   OTHER_ROUTES  the hosts of the routes written by hand
 fresh_domain_state() {
   local service
   DOMAIN_NOW="$DEFAULT_DOMAIN" CERT_NOW="" OCPP_CERT_NOW="" COOKIES_NOW="" RANGE_NOW="" OCPP_RANGE_NOW=""
-  DOMAIN_SET=false ROUTES_NOW=chart LISTENERS_NOW=chart OTHER_ROUTES=""
+  DOMAIN_SET=false FAILED_GATEWAY="" ROUTES_NOW=chart LISTENERS_NOW=chart OTHER_ROUTES=""
   for service in $SERVICES; do printf -v "NOW_$service" '%s' "$service.$DEFAULT_DOMAIN"; done
   PLAIN_NOW="$NOW_ocpp"
 }
@@ -69,6 +68,11 @@ read_domain_state() {
   read_cluster helm get values "$RELEASE" --namespace "$NAMESPACE" -o json
   own="$(printf '%s' "$FOUND" | tr -d '\n')"
   case "$own" in *'"ocppHttpHosts":'*) DOMAIN_SET=true ;; esac
+  # Helm takes the values of the last good revision, so those of a failed one must be passed again.
+  if [ "$DOMAIN_SET" = "true" ] && ! printf '%s\n' "$HISTORY" | tail -n 1 | grep -Eq '[[:space:]]deployed[[:space:]]'; then
+    read_cluster helm get values "$RELEASE" --namespace "$NAMESPACE" -o yaml
+    FAILED_GATEWAY="$(printf '%s\n' "$FOUND" | awk '/^[^ ]/ { p = /^gatewayAPI:/ } p')"
+  fi
   case "$own" in *'"routes":[{'*) routes="${own#*\"routes\":[}" ;; esac
   case "$own" in *'"listeners":[{'*) listeners="${own#*\"listeners\":[}" ;; esac
 
@@ -103,6 +107,8 @@ read_domain_state() {
       DOMAIN_NOW="${NOW_csms#*.}"
     fi
     OTHER_ROUTES="$(printf '%s' "$routes" | grep -Eo '"host":"[^"]*"' | cut -d'"' -f4 | paste -sd' ' -)"
+    # The five short names alone are the routes of the chart, as a move writes them.
+    if [ "$short" = "true" ] && [ "$(printf '%s\n' "$OTHER_ROUTES" | wc -w)" -eq 5 ]; then ROUTES_NOW=chart; fi
   fi
   if [ -n "$listeners" ]; then
     LISTENERS_NOW=page
@@ -246,6 +252,7 @@ holds_pods() { # holds_pods <range> <addresses>: every one of them, and at least
 }
 find_pod_range() {
   local pods candidate
+  given ranges GATEWAY_POD_RANGE
   if [ -n "${GATEWAY_POD_RANGE:-}" ]; then need_range "$GATEWAY_POD_RANGE"; POD_RANGE="$GATEWAY_POD_RANGE"; return; fi
   POD_RANGE="$RANGE_NOW"
   [ -n "$WEB_CERT" ] || return 0
@@ -280,15 +287,14 @@ find_pod_range() {
   need_range "$POD_RANGE"
 }
 
-# resolve_domain <true: ask questions> <true: check the certificate>. Changes nothing in the cluster. Sets
+# resolve_domain <true: ask questions>: for a run that sets the domain. Changes nothing in the cluster. Sets
 #   HOST_csms ... HOST_ocpi, WEB_CERT (the Secret, or nothing: HTTP), OCPP_CERT, PLAIN_HOSTS, COOKIES,
-#   POD_RANGE, HOSTS_CHANGED, OLD_OCPP, CERT_PENDING, and writes $WORK_DIR/domain.yaml
+#   POD_RANGE, HOSTS_CHANGED, OLD_OCPP, CERT_PENDING
 resolve_domain() {
-  local ask="$1" check="$2" service var now host all="" shared
+  local ask="$1" service var now host all="" shared
   local web_hosts=()
   given name TLS_SECRET TLS_ISSUER OCPP_CERT_SECRET
-  given ranges GATEWAY_POD_RANGE
-  CERT_PENDING=false HOSTS_CHANGED=false OLD_OCPP="$NOW_ocpp"
+  CERT_PENDING=false HOSTS_CHANGED=false OLD_OCPP="$NOW_ocpp" COOKIES_BEFORE="$COOKIES_NOW"
   if [ -z "${DOMAIN:-}" ]; then
     DOMAIN="$DOMAIN_NOW"
     if [ "$ask" = "true" ]; then
@@ -347,7 +353,7 @@ resolve_domain() {
   [ -z "$OCPP_CERT" ] || [ -n "$WEB_CERT" ] || stop "OCPP_CERT_SECRET needs a certificate for the other addresses too (TLS_SECRET or TLS_ISSUER)."
 
   if [ -z "${TLS_ISSUER:-}" ] && [ -n "$WEB_CERT" ] && [ "$WEB_CERT" = "$CERT_NOW" ] && [ "$HOSTS_CHANGED" = "false" ]; then read_pending; fi
-  if [ "$check" = "true" ] && [ -n "$WEB_CERT" ]; then
+  if [ -n "$WEB_CERT" ]; then
     web_hosts=("$HOST_csms" "$HOST_portal" "$HOST_api" "$HOST_ocpi")
     if [ -n "$OCPP_CERT" ]; then check_certificate "$OCPP_CERT" "$HOST_ocpp"; else web_hosts+=("$HOST_ocpp"); fi
     [ -n "${TLS_ISSUER:-}" ] || [ "$CERT_PENDING" = "true" ] || check_certificate "$WEB_CERT" "${web_hosts[@]}"
@@ -376,10 +382,16 @@ resolve_domain() {
     done
   done
 
-  # Cookies stay on one host. An install with shared ones keeps them while its hosts stay: both kinds
-  # in one browser would hide each other.
+  # Cookies stay on one host. An install with shared ones keeps them while they reach its hosts: both
+  # kinds in one browser would hide each other and end the sessions.
   COOKIES=""
-  if [ "$INSTALLED" = "true" ] && [ "$HOST_csms $HOST_portal" = "$NOW_csms $NOW_portal" ]; then COOKIES="$COOKIES_NOW"; fi
+  if [ "$INSTALLED" = "true" ] && [ -n "$COOKIES_NOW" ]; then
+    COOKIES="$COOKIES_NOW"
+    for service in csms portal api; do
+      var="HOST_$service"
+      case "${!var}" in "${COOKIES_NOW#.}" | *".${COOKIES_NOW#.}") ;; *) COOKIES="" ;; esac
+    done
+  fi
   COOKIES="${COOKIE_DOMAIN:-$COOKIES}"
   if [ -n "$COOKIES" ]; then
     shared="${COOKIES#.}"
@@ -400,7 +412,6 @@ resolve_domain() {
     esac
   fi
   find_pod_range
-  write_domain_values
 }
 # read_pending: cert-manager has not issued the certificate of the installed release yet.
 read_pending() {
@@ -409,28 +420,75 @@ read_pending() {
   read_cluster kubectl get certificates.cert-manager.io "$WEB_CERT" --namespace "$NAMESPACE" --ignore-not-found -o name
   [ -z "$FOUND" ] || CERT_PENDING=true
 }
-write_domain_values() {
+# keep_domain: for an upgrade without a request about the domain. Nothing about it changes, but a
+# trusted range that no longer holds the gateway is corrected.
+# HAND_WRITTEN: true when the listeners are not the ones that this script sets up and tests.
+HAND_WRITTEN=false
+keep_domain() {
+  local service now
+  CERT_PENDING=false HOSTS_CHANGED=false OLD_OCPP="$NOW_ocpp" DOMAIN="$DOMAIN_NOW"
+  WEB_CERT="$CERT_NOW" OCPP_CERT="$OCPP_CERT_NOW" PLAIN_HOSTS="$PLAIN_NOW" COOKIES="$COOKIES_NOW" POD_RANGE="$RANGE_NOW"
+  for service in $SERVICES; do now="NOW_$service"; printf -v "HOST_$service" '%s' "${!now}"; done
+  if [ "$DOMAIN_SET" = "false" ] || [ "$LISTENERS_NOW" != "chart" ]; then HAND_WRITTEN=true; return; fi
+  [ -z "$WEB_CERT" ] || read_pending
+  find_pod_range
+}
+# ocpp_range: the range that the OCPP server trusts. A value of the operator stays while it holds the gateway.
+ocpp_range() {
+  if [ -n "${GATEWAY_POD_RANGE:-}" ]; then
+    printf '%s' "$GATEWAY_POD_RANGE"
+  elif [ -z "$WEB_CERT" ] || holds_pods "$OCPP_RANGE_NOW" "$GATEWAY_PODS"; then
+    printf '%s' "$OCPP_RANGE_NOW"
+  elif [ -n "$OCPP_RANGE_NOW" ] && { [ -z "$GATEWAY_PODS" ] || [[ "$GATEWAY_PODS" == *:* ]]; }; then
+    printf '%s' "$OCPP_RANGE_NOW" # nothing to compare it with
+  else
+    printf '%s' "$POD_RANGE"
+  fi
+}
+# domain_values: the only place that decides which values about the domain a run passes to Helm, and
+# writes them. Sets DOMAIN_ARGS.
+#   asked for, or a full run    all of them
+#   the newest revision failed  the gateway values it had
+#   otherwise                   only a trusted range that changed
+domain_values() {
+  local ocpp all=false
+  DOMAIN_ARGS=()
+  if [ "$DOMAIN_ASKED" = "true" ] || [ "${KEEP_SETTINGS:-}" != "true" ]; then all=true; fi
+  if [ -n "$FAILED_GATEWAY" ] && [ "${KEEP_SETTINGS:-}" = "true" ]; then
+    printf '%s\n' "$FAILED_GATEWAY" > "$WORK_DIR/failed.yaml"
+    DOMAIN_ARGS+=(-f "$WORK_DIR/failed.yaml")
+  fi
+  ocpp="$OCPP_RANGE_NOW"
+  if [ "$all" = "true" ] || [ "$HAND_WRITTEN" = "false" ]; then ocpp="$(ocpp_range)"; fi
+  {
+    if [ "$all" = "true" ] || [ -n "$FAILED_GATEWAY" ] || [ "$POD_RANGE" != "$RANGE_NOW" ]; then
+      printf 'api:\n  env:\n    cookieDomain: "%s"\n    trustProxy: "%s"\n' "$COOKIES" "$POD_RANGE"
+    fi
+    if [ "$all" = "true" ] || [ -n "$FAILED_GATEWAY" ] || [ "$ocpp" != "$OCPP_RANGE_NOW" ]; then
+      printf 'ocpp:\n  env:\n    trustedProxyCidrs: "%s"\n' "$ocpp"
+    fi
+    [ "$all" = "false" ] || gateway_values
+  } > "$WORK_DIR/domain.yaml"
+  [ ! -s "$WORK_DIR/domain.yaml" ] || DOMAIN_ARGS+=(-f "$WORK_DIR/domain.yaml")
+}
+gateway_values() {
   local service var host plain=""
   for host in $(printf '%s' "$PLAIN_HOSTS" | tr ',' ' '); do
     # Over HTTP the route of the OCPP host itself answers.
     [ -z "$WEB_CERT" ] && [ "$host" = "$HOST_ocpp" ] || plain="$plain${plain:+, }\"$host\""
   done
-  {
-    printf 'api:\n  env:\n    cookieDomain: "%s"\n    trustProxy: "%s"\n' "$COOKIES" "$POD_RANGE"
-    printf 'ocpp:\n  env:\n    trustedProxyCidrs: "%s"\n' "$([ -n "$WEB_CERT" ] && echo "$POD_RANGE" || echo "${GATEWAY_POD_RANGE:-$OCPP_RANGE_NOW}")"
-    printf 'gatewayAPI:\n  domain: "%s"\n  hosts:\n' "$DOMAIN"
-    for service in $SERVICES; do
-      var="HOST_$service"
-      printf '    %s: "%s"\n' "$service" "$([ "${!var}" = "$service.$DOMAIN" ] || echo "${!var}")"
-    done
-    printf '  tls:\n    secretName: "%s"\n    ocppSecretName: "%s"\n  ocppHttpHosts: [%s]\n' "$WEB_CERT" "$OCPP_CERT" "$plain"
-    # The lists of the documentation page give way to those the chart makes from the domain. A full
-    # run resets them anyway.
-    if [ "${KEEP_SETTINGS:-}" = "true" ] && domain_asked; then
-      [ "$LISTENERS_NOW" = "chart" ] || printf '  gateway:\n    listeners: []\n'
-      [ "$ROUTES_NOW" != "page" ] || awk '/^gatewayAPI:/ { g = 1 } g && /^  routes:/ { p = 1; print; next } p && /^    / { print; next } p { exit }' "$CHART_DIR/values.yaml"
-    fi
-  } > "$WORK_DIR/domain.yaml"
+  printf 'gatewayAPI:\n  domain: "%s"\n  hosts:\n' "$DOMAIN"
+  for service in $SERVICES; do
+    var="HOST_$service"
+    printf '    %s: "%s"\n' "$service" "$([ "${!var}" = "$service.$DOMAIN" ] || echo "${!var}")"
+  done
+  printf '  tls:\n    secretName: "%s"\n    ocppSecretName: "%s"\n  ocppHttpHosts: [%s]\n' "$WEB_CERT" "$OCPP_CERT" "$plain"
+  # The lists of the documentation page give way to those the chart makes from the domain. A full
+  # run resets them anyway.
+  if [ "${KEEP_SETTINGS:-}" = "true" ]; then
+    [ "$LISTENERS_NOW" = "chart" ] || printf '  gateway:\n    listeners: []\n'
+    [ "$ROUTES_NOW" != "page" ] || awk '/^gatewayAPI:/ { g = 1 } g && /^  routes:/ { p = 1; print; next } p && /^    / { print; next } p { exit }' "$CHART_DIR/values.yaml"
+  fi
 }
 # refuse_other_lists <routes that may stay>: stops when this run would lose a route or listener.
 refuse_other_lists() {
@@ -521,16 +579,31 @@ end_forward() { [ -z "$CHECK_PID" ] || kill "$CHECK_PID" 2>/dev/null || true; CH
 plain_answer() { # plain_answer <host>: status and address of a redirect
   curl -sS -m 10 -o /dev/null -w '%{http_code} %{redirect_url}' -H "Host: $1" --resolve "$1:$HTTP_PORT:127.0.0.1" "http://$1:$HTTP_PORT/" 2>/dev/null || true
 }
-fingerprint() { openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2; }
-presented() { # presented <host>: the fingerprint of the certificate that the gateway presents
-  openssl s_client -connect "127.0.0.1:$HTTPS_PORT" -servername "$1" < /dev/null 2>/dev/null | fingerprint || true
+# warn_missing_chain <secret>: without the intermediate certificates many browsers and stations refuse it.
+warn_missing_chain() {
+  local file="$WORK_DIR/chain.crt" issuer
+  kubectl get secret "$1" --namespace "$NAMESPACE" -o 'jsonpath={.data.tls\.crt}' 2>/dev/null | base64 --decode > "$file" 2>/dev/null || return 0
+  [ "$(grep -c 'BEGIN CERTIFICATE' "$file")" = "1" ] || return 0
+  issuer="$(openssl x509 -in "$file" -noout -issuer | sed 's/^issuer= *//')"
+  [ "$issuer" != "$(openssl x509 -in "$file" -noout -subject | sed 's/^subject= *//')" ] || return 0
+  echo "WARNING: the Secret $1 holds only one certificate, issued by $issuer."
+  echo "Unless that is a root CA which browsers and stations trust, tls.crt must hold the intermediate certificates too"
+  echo "(often called fullchain.pem)."
 }
-# keep_hosts: a release with routes or listeners written by hand, which this run does not change.
-HAND_WRITTEN=false
-keep_hosts() {
-  local service now
-  HAND_WRITTEN=true CERT_PENDING=false WEB_CERT="$CERT_NOW" PLAIN_HOSTS="$PLAIN_NOW" POD_RANGE="$RANGE_NOW"
-  for service in $SERVICES; do now="NOW_$service"; printf -v "HOST_$service" '%s' "${!now}"; done
+fingerprint() { openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2; }
+# presented_problem <host> <secret or nothing>: what is wrong with the certificate that the gateway presents.
+presented_problem() {
+  local file="$WORK_DIR/presented.crt" stored
+  openssl s_client -connect "127.0.0.1:$HTTPS_PORT" -servername "$1" < /dev/null 2>/dev/null | openssl x509 > "$file" 2>/dev/null || true
+  if [ -n "$2" ]; then
+    stored="$(kubectl get secret "$2" --namespace "$NAMESPACE" -o 'jsonpath={.data.tls\.crt}' 2>/dev/null | base64 --decode 2>/dev/null | fingerprint || true)"
+    [ -n "$stored" ] || { echo "the TLS Secret $2 is missing or holds no certificate"; return; }
+    [ "$(fingerprint < "$file")" = "$stored" ] || { echo "the gateway does not present the certificate of the Secret $2 for $1"; return; }
+  fi
+  [ -s "$file" ] || { echo "the gateway presents no certificate for $1"; return; }
+  openssl x509 -in "$file" -noout -checkend 0 > /dev/null 2>&1 ||
+    { echo "the certificate for $1 has expired: $(openssl x509 -in "$file" -noout -enddate | cut -d= -f2)"; return; }
+  [ -n "$(names_host "$file" "$1")" ] || echo "the certificate that the gateway presents does not name $1"
 }
 # https_problem: prints why HTTPS does not work as it should, or nothing.
 https_problem() {
@@ -550,11 +623,9 @@ https_problem() {
     esac
   fi
   [ "$CERT_PENDING" = "false" ] || return 0
-  if [ -n "$WEB_CERT" ]; then
-    answer="$(kubectl get secret "$WEB_CERT" --namespace "$NAMESPACE" -o 'jsonpath={.data.tls\.crt}' 2>/dev/null | base64 --decode 2>/dev/null | fingerprint || true)"
-    [ -n "$answer" ] || { echo "the TLS Secret $WEB_CERT is missing or holds no certificate"; return; }
-    [ "$(presented "$HOST_csms")" = "$answer" ] || { echo "the gateway does not present the certificate of the Secret $WEB_CERT for $HOST_csms"; return; }
-  fi
+  answer="$(presented_problem "$HOST_csms" "$WEB_CERT")"
+  [ -n "$answer" ] || answer="$(presented_problem "$HOST_ocpp" "${OCPP_CERT:-$WEB_CERT}")"
+  [ -z "$answer" ] || { echo "$answer"; return; }
   # A made up session: the API ends it, and its answer says whether it believes the gateway.
   answer="$(curl -sS -k -m 10 -i -X POST --resolve "$api:$HTTPS_PORT:127.0.0.1" -H "Host: $api" -H 'cookie: csms_refresh=none' \
     "https://$api:$HTTPS_PORT/v1/auth/refresh" 2>/dev/null | tr -d '\r' || true)"
@@ -575,8 +646,8 @@ check_https() {
     https_problem > "$WORK_DIR/problem"
     problem="$(cat "$WORK_DIR/problem")"
     tries=$((tries - 1))
-    # The rollout is over, so a range that does not fit now does not fit later either.
-    if [ "$problem" = "SECURE" ] && [ "$tries" -gt 5 ]; then tries=5; fi
+    # The rollout is over, so what is wrong in the values now stays wrong.
+    case "$problem" in SECURE | *"has expired"*) [ "$tries" -le 5 ] || tries=5 ;; esac
     if [ -z "$problem" ] || [ "$tries" -le 0 ]; then break; fi
     sleep 5
   done
@@ -593,6 +664,8 @@ Sign-in cookies get no Secure flag, and stations on wss:// are refused. Run this
       echo "An issuer that checks the domain over HTTP needs the DNS records first. Then run this script again: it checks."
     else
       echo "HTTPS works: the gateway presents the certificate, and the API trusts the gateway."
+      [ -z "$WEB_CERT" ] || warn_missing_chain "$WEB_CERT"
+      [ -z "$OCPP_CERT" ] || warn_missing_chain "$OCPP_CERT"
     fi
   elif [ "$HAND_WRITTEN" = "true" ]; then
     echo "WARNING: $problem. The routes or listeners were written by hand, so this script does not change them."
@@ -602,6 +675,18 @@ Sign-in cookies get no Secure flag, and stations on wss:// are refused. Run this
   fi
 }
 
+# client_address_note: with this policy a node hides the client, and the API believes what the client says.
+client_address_note() {
+  local policy
+  policy="$(kubectl get service --namespace "$NAMESPACE" -l "gateway.networking.k8s.io/gateway-name=$RELEASE" -o 'jsonpath={.items[0].spec.externalTrafficPolicy}' 2>/dev/null || true)"
+  [ "$policy" = "Cluster" ] && [ -n "$POD_RANGE" ] || return 0
+  echo "WARNING: the load balancer of the gateway hides the address of the clients (externalTrafficPolicy: Cluster)."
+  echo "Limits per address and the addresses in the audit log are not reliable, and a client can invent its address."
+  echo "To keep the real address:"
+  echo "  helm upgrade $RELEASE $CHART_DIR --namespace $NAMESPACE --reset-then-reuse-values --set istio.externalTrafficPolicy=Local"
+  echo "This script does not do it by itself: connections then reach only nodes with a gateway pod. A load balancer"
+  echo "finds these nodes. Clients that connect to a fixed node address or NodePort may lose the connection."
+}
 dns_record() { # dns_record <name> <address> [note]
   local type=A
   [ -n "$2" ] || return 0
@@ -651,9 +736,11 @@ show_addresses() {
   fi
 }
 moved_list() {
-  local host
+  local signs="Everyone signs in again. "
+  # Shared cookies reach the new hosts too.
+  [ -z "$COOKIES" ] || [ "$COOKIES" != "$COOKIES_BEFORE" ] || signs=""
   echo ""
-  echo "The host names changed. Everyone signs in again. Change by hand what holds an old address:"
+  echo "The host names changed. ${signs}Change by hand what holds an old address:"
   echo "  - in the CSMS: the Company Portal URL, printed QR codes, host lists of reCAPTCHA and Google Maps"
   echo "  - webhooks at Stripe and Adyen, and the allowed origins at Adyen"
   echo "  - the sign-in address (ACS URL) at the identity provider of SSO"

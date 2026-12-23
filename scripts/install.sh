@@ -446,23 +446,18 @@ if [ "$INSTALLED" = "true" ]; then
     fi
     read_state
     refuse_other_values
-    DOMAIN_ARGS=()
-    if [ "$OWN_GATEWAY" = "true" ]; then
-      ! domain_asked || stop "the installed release uses a Gateway of your own, whose listeners decide the domain and the certificate."
-      keep_hosts
-    elif domain_asked; then
+    if [ "$OWN_GATEWAY" = "true" ] && [ "$DOMAIN_ASKED" = "true" ]; then
+      stop "the installed release uses a Gateway of your own, whose listeners decide the domain and the certificate."
+    elif [ "$DOMAIN_ASKED" = "true" ]; then
       refuse_other_lists short
-      resolve_domain false true
+      resolve_domain false
       certificate_for_running_install
-      DOMAIN_ARGS=(-f "$WORK_DIR/domain.yaml")
-    elif [ "$DOMAIN_SET" = "true" ]; then
-      resolve_domain false false
-      DOMAIN_ARGS=(-f "$WORK_DIR/domain.yaml")
     else
-      keep_hosts
+      keep_domain
     fi
-    # Helm takes the values of the last revision that succeeded, so the domain above and an encryption
-    # that was turned on are named here. This path does not touch the databases, so it cannot move them into the mesh.
+    domain_values
+    # Helm takes the values of the last revision that succeeded, so an encryption that was turned on
+    # is named here. This path does not touch the databases, so it cannot move them into the mesh.
     STATE_ARGS=()
     ENCRYPTED="$(installed_value ENCRYPT_TRAFFIC)"
     if [ "$ENCRYPTED" = "true" ]; then
@@ -484,7 +479,7 @@ if [ "$INSTALLED" = "true" ]; then
     echo "EVtivity CSMS upgraded: ${before:-unknown} -> $(installed_version)"
     report_protection "$ENCRYPTED"
     old_envoy_gateway "$(helm list -n envoy-gateway-system 2>/dev/null || true)"
-    if domain_asked; then
+    if [ "$DOMAIN_ASKED" = "true" ]; then
       OCPP_TLS_SECRET="${OCPP_CERT_STORED:-${RELEASE}-ocpp-tls}"
       show_addresses
       if [ "$HOSTS_CHANGED" = "true" ]; then moved_list; fi
@@ -492,6 +487,7 @@ if [ "$INSTALLED" = "true" ]; then
       echo "The web addresses end in $DEFAULT_DOMAIN. For a domain of your own with HTTPS: README, \"Your Own Domain\" (DOMAIN=...)."
     fi
     if [ "$OWN_GATEWAY" = "false" ] && { [ "$HTTPS_ON" = "true" ] || [ -n "$WEB_CERT" ]; }; then check_https; fi
+    client_address_note
     exit 0
   fi
   read_state
@@ -679,7 +675,15 @@ fi
 
 # --- Domain and certificate ---
 # DOMAIN, TLS_SECRET or TLS_ISSUER and the variables in scripts/domain.sh skip the questions.
-resolve_domain true true
+resolve_domain true
+domain_values
+# The Service of the Istio gateway keeps the address of the client, on an installed release only when
+# it is set there: see client_address_note.
+TRAFFIC_POLICY=""
+if [ "$ISTIO_ENABLED" = "true" ]; then
+  TRAFFIC_POLICY=Local
+  [ "$INSTALLED" = "false" ] || TRAFFIC_POLICY="$(stored_value '"externalTrafficPolicy":"\([A-Za-z]*\)"')"
+fi
 
 # --- Install bundled PostgreSQL and Redis? ---
 # A host set in the environment names an external server, so there is nothing to ask.
@@ -1229,13 +1233,14 @@ set_wait_args
 install_csms() {
   helm upgrade --install "$RELEASE" "$CHART_DIR" \
     --namespace "$NAMESPACE" \
-    -f "$WORK_DIR/domain.yaml" \
+    "${DOMAIN_ARGS[@]}" \
     ${CSMS_WAIT_ARGS[@]+"${CSMS_WAIT_ARGS[@]}"} \
     --set fullnameOverride="$RELEASE" \
     --set 'image.pullSecrets[0].name=ghcr-secret' \
     --set gatewayAPI.gateway.gatewayClassName="$GATEWAY_CLASS" \
     --set istio.enabled="$ISTIO_ENABLED" \
     --set istio.mesh="$MESH" \
+    --set istio.externalTrafficPolicy="$TRAFFIC_POLICY" \
     --set networkPolicy.enabled="$NETWORK_POLICY" \
     --set dependencies.postgresHost="$POSTGRES_HOST" \
     --set dependencies.postgresPort="$POSTGRES_PORT" \
@@ -1354,3 +1359,4 @@ fi
 echo ""
 echo "Run 'kubectl get pods -n $NAMESPACE' to check status."
 if [ -n "$WEB_CERT" ]; then check_https; fi
+client_address_note

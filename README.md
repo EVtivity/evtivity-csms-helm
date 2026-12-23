@@ -482,7 +482,9 @@ gatewayAPI:
 
 3. Enter the DNS records that the script prints.
 
-The script stops before it changes anything when the certificate does not exist, has expired or does not name every host. At the end it checks through the gateway that the certificate is presented, that port 80 only redirects and that the API trusts the gateway.
+The script stops before it changes anything when the certificate does not exist, has expired or does not name every host. At the end it checks through the gateway that the certificate is presented for the dashboard and the stations and has not expired, that port 80 only redirects and that the API trusts the gateway. It warns when the Secret holds no intermediate certificate.
+
+An upgrade that keeps all settings and names none of the variables below changes nothing about the domain, the routes and the listeners. It only corrects a trusted range that no longer holds the gateway.
 
 | Variable | Use |
 |----------|-----|
@@ -493,7 +495,7 @@ The script stops before it changes anything when the certificate does not exist,
 | `OCPP_CERT_SECRET` | Another certificate for the OCPP host, for example when yours is a wildcard. `none` removes it |
 | `OCPP_HTTP_HOSTS` | Host names, separated by commas, where stations may connect without TLS. Default: the OCPP host. `none` turns `ws://` off |
 | `GATEWAY_POD_RANGE` | The address range of the pods, when the script cannot find it. The API and the OCPP server believe the forwarded client address and protocol only from there |
-| `COOKIE_DOMAIN` | Only for pages that share their cookies. Leave it unset |
+| `COOKIE_DOMAIN` | Only for pages that share their cookies. Leave it unset. An installed cookie domain stays while it contains the new host names |
 | `ALLOW_INSECURE_HTTP=true` | Serves an own domain without a certificate. Passwords and sessions then travel readable. It has no effect once the gateway serves HTTPS |
 
 An install that serves HTTPS never goes back to HTTP through the script: browsers refuse HTTP on these hosts for a year (HSTS). For the same reason a `helm rollback` to a revision without HTTPS leaves the pages unreachable in browsers that opened them before.
@@ -508,7 +510,7 @@ An install that serves HTTPS never goes back to HTTP through the script: browser
 KEEP_SETTINGS=true DOMAIN=charging.example.com TLS_SECRET=evtivity-web-tls ./scripts/install.sh
 ```
 
-All other settings stay. The pages are not available while the pods restart, and sessions that run keep charging. The old addresses of the dashboard and the portal stop, so everyone signs in again. Stations keep their old address without TLS (`ws://ocpp.evtivity.local`) until you change them and turn it off with `OCPP_HTTP_HOSTS=none`. Port 8443 keeps its certificate and its CA.
+All other settings stay. The pages are not available while the pods restart, and sessions that run keep charging. The old addresses of the dashboard and the portal stop, so everyone signs in again, unless the old cookie domain contains the new hosts (`.example.com` for `charging.example.com`). Stations keep their old address without TLS (`ws://ocpp.evtivity.local`) until you change them and turn it off with `OCPP_HTTP_HOSTS=none`. Port 8443 keeps its certificate and its CA.
 
 Change by hand what holds an old address: the Company Portal URL in the CSMS, printed QR codes, webhooks and allowed origins at Stripe and Adyen, the sign-in address at the identity provider of SSO, the host lists of reCAPTCHA and Google Maps, the CORS rule of the storage bucket, the server address in the mobile app, OCPI partners and bus depot systems. Users register their passkeys again.
 
@@ -726,6 +728,16 @@ The chart refuses to render with `api.env.nodeEnv` other than `production`, `ocp
 ### Behind a Proxy
 
 Set `api.env.trustProxy` and `ocpp.env.trustedProxyCidrs` to the gateway pod range. Without them the API sees every request as plain HTTP from the gateway (sign-in cookies get no `Secure` flag, every client shares one rate limit), and the OCPP server counts every station as the gateway address for its per-IP limits (`ocpp.env.maxConnectionsPerIp`, `ocpp.env.maxPendingAuthPerIp`, default 50 authentications in progress per IP). The install notes warn when either is empty or the Gateway has no HTTPS listener. The chart refuses to render with an empty `api.env.trustProxy` while `gatewayAPI.enabled` is true and the Gateway the chart creates has an HTTPS or TLS listener, or the chart uses a Gateway it does not create (`gatewayAPI.gateway.create: false`): set it to the gateway pod range, for example `10.244.0.0/16`.
+
+#### The Address of the Client
+
+The limits per address and the addresses in the audit log need the real address of the client. A Service with `externalTrafficPolicy: Cluster`, the default of Kubernetes, replaces it with the address of a node. When that address is in the trusted range, the API believes the `X-Forwarded-For` header of the client, so a client can invent its address. Otherwise all clients share the limits of one address.
+
+- **New install with Istio:** the script sets `istio.externalTrafficPolicy: Local`, and the gateway keeps the address of the client. Istio 1.26 or later applies it.
+- **Existing install with Istio:** an upgrade does not change the Service. The script warns and shows the command: `helm upgrade ... --reset-then-reuse-values --set istio.externalTrafficPolicy=Local`.
+- **Envoy Gateway:** uses `Local` by default.
+
+With `Local` connections reach only nodes that run a gateway pod. A load balancer finds these nodes through its health check. Clients that connect to a fixed node address or NodePort reach the gateway only on such a node: there leave the value empty, or run a gateway pod on every node. minikube and other clusters with one node are not affected.
 
 Security profile 3 needs the CA that issues the station certificates: the OCPP server reads it from `ca.crt` of `ocpp.tls.certSecret` and refuses profile 3 connections without it.
 

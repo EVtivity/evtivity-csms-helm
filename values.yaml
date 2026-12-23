@@ -497,6 +497,13 @@ gatewayAPI:
 istio:
   # true: Istio is the gateway implementation.
   enabled: false
+  # externalTrafficPolicy of the load balancer Service that Istio (1.26 or later) makes for the Gateway
+  # of this chart. Local keeps the address of the client. With Cluster, the Kubernetes default, a node
+  # puts its own address in its place, so limits per address and audit entries are wrong, and a client
+  # can invent its address. Local sends connections only to nodes with a gateway pod: a load balancer
+  # finds them, a client that connects to a fixed node may not. Empty leaves the Service as it is.
+  # scripts/install.sh sets Local for a new install.
+  externalTrafficPolicy: ""
   # ambient: encrypts the traffic between the services, the bundled PostgreSQL and Redis included,
   # and lets each service accept only the callers it needs. Needs istio.enabled and an Istio with
   # its ambient parts (CNI plugin, ztunnel). none: neither encrypted nor restricted.

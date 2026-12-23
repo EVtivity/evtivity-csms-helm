@@ -14,14 +14,16 @@ const NAMES = SERVICES.map((s) => `${s}.charging.example.com`);
 const ENTER = ['', '', '', '', ''];
 
 /** The TLS Secret of the stub cluster: a real certificate for these names. */
-function secret(names, { days = 30, otherKey = false, name = 'web' } = {}) {
+function secret(names, { days = 30, otherKey = false, name = 'web', ca = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'cert-'));
   dirs.push(dir);
   const file = (f) => join(dir, f);
   writeFileSync(file('ext'), `subjectAltName=${names.map((n) => `DNS:${n}`).join(',')}\n`);
   const openssl = (...args) => assert.equal(spawnSync('openssl', args, { encoding: 'utf8' }).status, 0, args.join(' '));
   openssl('req', '-newkey', 'rsa:2048', '-nodes', '-keyout', file('key'), '-out', file('csr'), '-subj', '/CN=x');
-  openssl('x509', '-req', '-sha256', '-in', file('csr'), '-signkey', file('key'), '-extfile', file('ext'), '-days', `${days}`, '-out', file('crt'));
+  if (ca) openssl('req', '-x509', '-sha256', '-newkey', 'rsa:2048', '-nodes', '-keyout', file('ca.key'), '-out', file('ca.crt'), '-subj', '/CN=Test CA', '-days', '30');
+  const signer = ca ? ['-CA', file('ca.crt'), '-CAkey', file('ca.key'), '-CAcreateserial'] : ['-signkey', file('key')];
+  openssl('x509', '-req', '-sha256', '-in', file('csr'), ...signer, '-extfile', file('ext'), '-days', `${days}`, '-out', file('crt'));
   if (otherKey) openssl('genrsa', '-out', file('key'), '2048');
   const base64 = (f) => readFileSync(file(f)).toString('base64');
   return { STUB_TLS_SECRET: name, STUB_TLS_CRT: base64('crt'), STUB_TLS_KEY: base64('key') };
@@ -31,6 +33,8 @@ const OWN = { DOMAIN: 'charging.example.com', TLS_SECRET: 'web', ...EXACT };
 const ISSUER = { DOMAIN: 'charging.example.com', TLS_ISSUER: 'letsencrypt' };
 
 const values = (run) => parse(readFileSync(join(run.files, 'domain.yaml'), 'utf8'));
+// The values that the release has after the run.
+const installed = (run) => JSON.parse(run.cluster.values);
 const done = (run) => {
   assert.equal(run.status, 0, run.stdout + run.stderr);
   return run;
@@ -226,7 +230,7 @@ test('moves an install from evtivity.local and keeps its stations', () => {
   // The next run turns ws:// off, and the one after it keeps that.
   const off = done(install([], { ...KEEP, OCPP_HTTP_HOSTS: 'none', ...EXACT }, run.cluster));
   assert.deepEqual(values(off).gatewayAPI.ocppHttpHosts, []);
-  assert.deepEqual(values(done(install([], { ...KEEP, ...EXACT }, off.cluster))).gatewayAPI.ocppHttpHosts, []);
+  assert.deepEqual(installed(done(install([], { ...KEEP, ...EXACT }, off.cluster))).gatewayAPI.ocppHttpHosts, []);
   assert.deepEqual(values(done(install([...ENTER, ''], { DOMAIN: undefined, ...EXACT }, off.cluster))).gatewayAPI.ocppHttpHosts, []);
 });
 
@@ -235,7 +239,9 @@ test('a second run changes nothing about the domain', () => {
   const cluster = { ...RUNNING, values: first.cluster.values };
   for (const [answers, env] of [[[], KEEP], [['', '', '', '', '', ''], { DOMAIN: undefined }]]) {
     const again = done(install(answers, { ...env, ...secret([...NAMES, 'stations.charging.example.com']) }, cluster));
-    assert.deepEqual(values(again), values(first));
+    assert.deepEqual(installed(again), installed(first));
+    // An upgrade that nobody asked to change anything writes nothing.
+    if (env === KEEP) assert.doesNotMatch(again.calls, /domain\.yaml/);
     assert.match(again.stdout, /HTTPS works/);
     assert.doesNotMatch(again.stdout, /host names changed/);
   }
@@ -259,8 +265,18 @@ test('a run after a failed upgrade keeps the domain', () => {
   assert.notEqual(failed.status, 0);
   // Helm would take the values of the revision before it.
   const next = done(install([], { ...KEEP, ...EXACT }, failed.cluster));
-  assert.match(next.calls, /helm upgrade evtivity .* -f \S+domain\.yaml/);
-  assert.deepEqual(values(next), values(failed));
+  assert.deepEqual(installed(next), installed(failed));
+  // The same with lists written by hand in the last good revision, whether asked again or not.
+  const names = { DOMAIN: 'charging.example.com', TLS_SECRET: 'web', ...EXACT };
+  const page = install([], { ...KEEP, ...names, STUB_FAIL_LATE: 'reset-then-reuse' }, withValues(PAGE));
+  assert.notEqual(page.status, 0);
+  assert.match(page.cluster.good, /"host":"csms\.example\.com"/);
+  for (const env of [EXACT, names]) {
+    const retry = done(install([], { ...KEEP, ...env }, page.cluster));
+    assert.deepEqual(installed(retry), installed(page));
+    assert.deepEqual(installed(retry).gatewayAPI.gateway.listeners, []);
+    assert.equal(retry.cluster.good, 'none');
+  }
   // The same for a first install.
   const first = install(ENTER, { ...OWN, STUB_FAIL_LATE: '--install evtivity ' }, { ...FRESH, values: '{}' });
   assert.notEqual(first.status, 0);
@@ -305,6 +321,21 @@ test('replaces the lists of the documentation page, and stops for any other', ()
   stops(install(ENTER, env, withValues(short)), /entries of your own/);
 });
 
+test('an upgrade with Enter leaves a listener added after the install', () => {
+  const first = done(install(ENTER, { DOMAIN: 'charging.local' }, { ...FRESH, values: '{}' }));
+  const own = installed(first);
+  own.gatewayAPI.gateway = { listeners: [{ name: 'http', port: 80, protocol: 'HTTP' }, { name: 'alt', port: 8080, protocol: 'HTTP' }] };
+  own.gatewayAPI.routes = PAGE.gatewayAPI.routes;
+  const run = done(install([''], { ...KEEP, KEEP_SETTINGS: undefined }, withValues(own)));
+  assert.deepEqual(installed(run), own);
+});
+
+test('a full run after a move is no loss of routes', () => {
+  const env = { DOMAIN: 'example.com', TLS_SECRET: 'web', ...secret(SERVICES.map((s) => `${s}.example.com`)) };
+  const moved = done(install([], { ...KEEP, ...env }, withValues(PAGE)));
+  done(install(ENTER, env, moved.cluster));
+});
+
 test('an upgrade leaves lists written by hand and only warns about them', () => {
   const https = structuredClone(PAGE);
   https.gatewayAPI.gateway.listeners.push({ name: 'https', hostname: '*.example.com', port: 443, protocol: 'HTTPS', tls: { certificateRefs: [{ name: 'web' }] } });
@@ -327,6 +358,37 @@ test('fails with the reason when HTTPS does not work after the install', () => {
   assert.match(run({ STUB_NO_API: '1' }), /does not reach the API \(answer: HTTP\/1\.1 503/);
   assert.match(run({ STUB_HTTP: '200 ' }), /does not redirect to HTTPS \(answer: 200/);
   assert.match(run({ STUB_PRESENTED: secret(NAMES).STUB_TLS_CRT }), /does not present the certificate of the Secret web/);
+  // The host of the stations counts as the dashboard does.
+  const other = { STUB_PRESENTED_OCPP: secret(NAMES).STUB_TLS_CRT };
+  assert.match(run(other), /does not present the certificate of the Secret web for ocpp\.charging/);
+  // The installed certificate ran out: an upgrade says so instead of "HTTPS works".
+  const expired = install([], { ...KEEP, ...secret(NAMES, { days: 0 }) }, SERVES_HTTPS);
+  assert.equal(expired.status, 1);
+  assert.match(expired.stdout, /certificate for csms\.charging\.example\.com has expired/);
+});
+
+test('warns when the intermediate certificate is missing', () => {
+  const issued = secret(NAMES, { ca: true });
+  assert.match(done(install(ENTER, { ...OWN, ...issued })).stdout, /holds only one certificate, issued by .*Test CA[\s\S]*fullchain\.pem/);
+  const chain = Buffer.concat([Buffer.from(issued.STUB_TLS_CRT, 'base64'), Buffer.from(EXACT.STUB_TLS_CRT, 'base64')]).toString('base64');
+  assert.doesNotMatch(done(install(ENTER, { ...OWN, ...issued, STUB_TLS_CRT: chain })).stdout, /holds only one/);
+  assert.doesNotMatch(done(install(ENTER, OWN)).stdout, /holds only one/);
+});
+
+test('keeps the address of the clients at a new Istio gateway, and names the setting for an installed one', () => {
+  assert.match(done(install(ENTER, OWN)).release, /istio\.externalTrafficPolicy=Local /);
+  assert.match(done(install(['2', '', '', '', ''])).release, /istio\.externalTrafficPolicy= /);
+  const cluster = { STUB_POLICY: 'Cluster' };
+  const upgrade = done(install([], { ...KEEP, ...EXACT, ...cluster }, SERVES_HTTPS));
+  assert.match(upgrade.stdout, /hides the address of the clients[\s\S]*--set istio\.externalTrafficPolicy=Local/);
+  assert.doesNotMatch(upgrade.calls, /externalTrafficPolicy=Local/);
+  assert.match(done(install(ENTER, { ...OWN, ...cluster }, OLD)).release, /istio\.externalTrafficPolicy= /);
+  // Without a trusted range the API believes nobody, so there is nothing to say.
+  assert.doesNotMatch(done(install([], { ...KEEP, ...cluster }, OLD)).stdout, /hides the address/);
+  assert.doesNotMatch(done(install([], { ...KEEP, ...EXACT, STUB_POLICY: 'Local' }, SERVES_HTTPS)).stdout, /hides the address/);
+  // What the operator turned on stays in a full run.
+  const local = withValues({ ...JSON.parse(SERVES_HTTPS.values), istio: { externalTrafficPolicy: 'Local' } });
+  assert.match(done(install(ENTER, { ...OWN, ...cluster }, local)).release, /istio\.externalTrafficPolicy=Local /);
 });
 
 test('corrects a trusted range that no longer holds the gateway', () => {
@@ -336,13 +398,25 @@ test('corrects a trusted range that no longer holds the gateway', () => {
   assert.equal(values(run).ocpp.env.trustedProxyCidrs, '10.42.0.0/16');
   // A range of the operator that holds the gateway stays.
   const own = { ...SERVES_HTTPS, values: SERVES_HTTPS.values.replaceAll('10.244.0.0/16', '10.42.0.0/24') };
-  assert.equal(values(done(install([], env, own))).api.env.trustProxy, '10.42.0.0/24');
+  const kept = done(install([], env, own));
+  assert.equal(installed(kept).api.env.trustProxy, '10.42.0.0/24');
+  // The range of the OCPP server counts on its own, also in a run that changes the domain.
+  const ocpp = withValues({ ...JSON.parse(SERVES_HTTPS.values), ocpp: { env: { trustedProxyCidrs: '10.244.0.0/16,192.0.2.7' } } });
+  const pod = { ...KEEP, ...EXACT, STUB_GATEWAY_POD: '10.244.3.3' };
+  for (const change of [{}, { OCPP_HTTP_HOSTS: 'none' }]) {
+    assert.equal(installed(done(install([], { ...pod, ...change }, ocpp))).ocpp.env.trustedProxyCidrs, '10.244.0.0/16,192.0.2.7');
+  }
+  assert.equal(installed(done(install([], env, ocpp))).ocpp.env.trustedProxyCidrs, '10.42.0.0/16');
 });
 
-test('keeps shared cookies only while the pages keep their hosts', () => {
+test('keeps shared cookies only while they reach the pages', () => {
   const cookies = (env, cluster) => values(done(install(ENTER, env, cluster))).api.env.cookieDomain;
   assert.equal(cookies({}, OLD), '.evtivity.local');
   assert.equal(cookies(OWN, OLD), '');
+  // From example.com to charging.example.com the old cookies still arrive.
+  const below = done(install([], { ...KEEP, ...OWN }, withValues(PAGE)));
+  assert.equal(installed(below).api.env.cookieDomain, '.example.com');
+  assert.doesNotMatch(below.stdout, /signs in again/);
   assert.equal(cookies({ ...OWN, COOKIE_DOMAIN: '.charging.example.com' }, OLD), '.charging.example.com');
   stops(install(ENTER, { ...OWN, COOKIE_DOMAIN: '.other.example.com' }), /does not contain csms\.charging\.example\.com/);
 });

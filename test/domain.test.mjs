@@ -169,6 +169,20 @@ test('the roaming simulators call the OCPI server inside the cluster', () => {
   assert.equal(config(render({ ...DOMAIN, 'ocpi.env.baseUrl': 'https://roaming.example.org' })).OCPI_BASE_URL, 'https://roaming.example.org');
 });
 
+test('sets the traffic policy of the Istio gateway only when asked', () => {
+  const gateway = (values) => {
+    const docs = render(values);
+    return [ofKind(docs, 'Gateway')[0].spec.infrastructure, docs.find((d) => d.metadata.name === 't-gateway')?.data.service];
+  };
+  assert.deepEqual(gateway({ 'istio.enabled': true }), [undefined, undefined]);
+  const [infrastructure, service] = gateway({ 'istio.enabled': true, 'istio.externalTrafficPolicy': 'Local' });
+  assert.deepEqual(infrastructure, { parametersRef: { group: '', kind: 'ConfigMap', name: 't-gateway' } });
+  assert.equal(service, 'spec:\n  externalTrafficPolicy: Local\n');
+  // Envoy Gateway reads another kind of parameters, and its default is Local.
+  assert.deepEqual(gateway({ 'istio.externalTrafficPolicy': 'Local' }), [undefined, undefined]);
+  refused({ 'istio.externalTrafficPolicy': 'local' }, /externalTrafficPolicy "local" is not supported/);
+});
+
 test('refuses what cannot work', () => {
   refused({ ...HTTPS, 'api.env.trustProxy': '' }, /api\.env\.trustProxy is required/);
   refused({ ...HTTPS, 'gatewayAPI.gateway.create': false, 'gatewayAPI.parentRefs[0].name': 'gw' }, /needs gatewayAPI\.gateway\.create/);

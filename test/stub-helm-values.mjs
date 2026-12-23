@@ -1,12 +1,13 @@
 // The values of the stub release (install-stub.mjs), as Helm keeps them: those of the user in the file
 // "values", completed by the defaults of this chart, or of v0.1.56 while its "version" says so.
 //   node stub-helm-values.mjs get <dir> <helm arguments>
-//   node stub-helm-values.mjs upgrade <dir> <helm arguments>
+//   node stub-helm-values.mjs upgrade <dir> <helm arguments> <yes when it fails>
+// Helm reuses the values of the last good revision, in the file "good" while the newest one failed.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parse } from 'yaml';
+import { parse, stringify } from 'yaml';
 
-const [command, dir, args] = process.argv.slice(2);
+const [command, dir, args, fails] = process.argv.slice(2);
 const isMap = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
 const merge = (base, over) =>
   isMap(base) && isMap(over)
@@ -28,11 +29,14 @@ if (command === 'get') {
   const secrets = { ocpp: { tls: { enabled: true, certSecret: 'evtivity-ocpp-tls' } }, dependencies: { postgresHost: 'evtivity-postgresql', redisHost: 'evtivity-redis-master' } };
   const { old: _, ...own } = user;
   const all = merge(secrets, own);
-  console.log(JSON.stringify(sorted(args.includes('--all') ? merge(defaults, all) : all)));
+  const values = sorted(args.includes('--all') ? merge(defaults, all) : all);
+  console.log(args.includes('-o yaml') ? stringify(values) : JSON.stringify(values));
 } else {
-  const kept = args.includes('--reset-then-reuse-values') ? user : {};
-  delete kept.old;
+  const failedBefore = readFileSync(join(dir, 'good'), 'utf8').trim();
+  const good = failedBefore === 'none' ? user : JSON.parse(failedBefore);
+  const { old: _, ...kept } = args.includes('--reset-then-reuse-values') ? good : {};
   let next = kept;
-  if (args.includes('domain.yaml')) next = merge(next, parse(readFileSync(join(dir, 'domain.yaml'), 'utf8')));
+  for (const file of args.match(/\S+\.yaml/g) ?? []) next = merge(next, parse(readFileSync(file, 'utf8')) ?? {});
+  writeFileSync(join(dir, 'good'), `${fails === 'yes' ? JSON.stringify(good) : 'none'}\n`);
   writeFileSync(join(dir, 'values'), `${JSON.stringify(next)}\n`);
 }
