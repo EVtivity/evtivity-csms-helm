@@ -53,8 +53,17 @@ Access the dashboard at `http://csms.evtivity.local`.
 
 ## Install
 
+From a checkout of this repository:
+
 ```bash
 ./scripts/install.sh
+```
+
+Or from the chart package, without Git. Replace the version with the release you want:
+
+```bash
+helm pull oci://ghcr.io/evtivity/charts/evtivity-csms --version 0.1.57 --untar
+bash evtivity-csms/scripts/install.sh
 ```
 
 The script prompts for gateway implementation (Istio or Envoy Gateway), installs PostgreSQL, Redis, generates OCPP TLS certificates, and deploys the CSMS chart with random secrets.
@@ -88,11 +97,18 @@ Removes all Helm releases and the Secrets of the install script, then asks wheth
 
 ## Upgrading
 
-To upgrade to a new version:
+Read the [release notes](https://github.com/EVtivity/evtivity-csms/releases) first. Then upgrade with the chart package of the version you want. This needs Helm 3.14 or later and no checkout of this repository:
 
 ```bash
-helm upgrade evtivity . --namespace evtivity --reuse-values --set image.tag=0.2.0
+helm upgrade evtivity oci://ghcr.io/evtivity/charts/evtivity-csms --version 0.1.57 \
+  --namespace evtivity --reset-then-reuse-values
 ```
+
+`--reset-then-reuse-values` keeps the values you set yourself and takes the defaults of the new chart for all others. `--reuse-values` would leave out settings that are new in the chart.
+
+From a checkout, use `git checkout main && git pull` (or the tag of a version) and `.` in place of the package address and its version. Each release has one chart version with the same number, and the chart uses the images of its own version. Do not set only `image.tag` to another version.
+
+With Argo CD or Flux, point the application at the same package address, or at this repository and a release tag.
 
 Database migrations run in a `pre-install`/`pre-upgrade` hook job. Helm runs it before it creates or updates the Deployments, so pods never start against an old or empty schema, `helm install --wait` and `helm upgrade --wait` work, and a failed migration stops the release with the old pods still running. PostgreSQL must be reachable before the chart installs (the bundled PostgreSQL is its own release, installed first). Because the chart's Secret does not exist yet when the hook runs, the job reads `DATABASE_URL` from a short-lived hook Secret rendered from `secrets.databaseUrl` (deleted when the hooks succeed), from `secrets.existingSecret`, or with credential rotation from `<fullname>-credentials`. The settings seed job (`post-install`/`post-upgrade`) runs after the migration and the new app settings.
 
@@ -107,7 +123,7 @@ Helm waits for the migration hook up to `--timeout` (default `5m`). A migration 
 To reload the same version (pulls fresh images):
 
 ```bash
-helm upgrade evtivity . --namespace evtivity --reuse-values --set image.pullPolicy=Always
+helm upgrade evtivity . --namespace evtivity --reset-then-reuse-values --set image.pullPolicy=Always
 ```
 
 To restart all pods without changing Helm values:

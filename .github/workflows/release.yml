@@ -62,3 +62,37 @@ jobs:
           git tag "$TAG"
           git push origin "$TAG"
           gh release create "$TAG" --notes "$RELEASE_NOTES"
+
+  # The chart as an OCI package beside the images: helm upgrade needs no checkout of this repository.
+  package:
+    name: Publish chart package
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REGISTRY: oci://ghcr.io/evtivity/charts
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: azure/setup-helm@v5.1.0
+        with:
+          version: v3.22.1
+
+      - name: Sign in to the registry
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GH_TOKEN" | helm registry login ghcr.io --username "${{ github.actor }}" --password-stdin
+
+      # A published version never changes: a rerun after a failure publishes only what is missing.
+      - name: Package and push
+        run: |
+          VERSION=$(grep '^version:' Chart.yaml | awk '{print $2}')
+          if helm show chart "$REGISTRY/evtivity-csms" --version "$VERSION" > /dev/null 2>&1; then
+            echo "evtivity-csms $VERSION is already published"
+            exit 0
+          fi
+          helm package . --destination "$RUNNER_TEMP"
+          helm push "$RUNNER_TEMP/evtivity-csms-$VERSION.tgz" "$REGISTRY"
+          helm show chart "$REGISTRY/evtivity-csms" --version "$VERSION"

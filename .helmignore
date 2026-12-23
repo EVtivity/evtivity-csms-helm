@@ -15,10 +15,17 @@
 .idea
 *.tmproj
 .vscode
-README.md
-LICENSE
 node_modules
 package.json
 package-lock.json
 .husky
 test/
+# Development only. The install and uninstall scripts stay: they work from the unpacked package.
+.github/
+.helmignore
+assets/
+commitlint.config.js
+scripts/generate-changelog.sh
+scripts/render-checks.mjs
+scripts/test-app-settings.sh
+scripts/test-chart-package.sh

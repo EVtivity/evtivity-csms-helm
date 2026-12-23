@@ -56,6 +56,10 @@ jobs:
       - name: Helm lint
         run: helm lint . -f "$RUNNER_TEMP/secrets.yaml"
 
+      # The published package must hold every file the templates read and the install scripts.
+      - name: Chart package
+        run: bash scripts/test-chart-package.sh
+
       - name: Helm template (default values)
         run: |
           helm template t . -f "$RUNNER_TEMP/secrets.yaml" > "$RUNNER_TEMP/default.yaml"
