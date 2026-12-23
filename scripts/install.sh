@@ -9,6 +9,17 @@ generate_secret() {
   openssl rand -base64 32 | tr -d '/+=' | cut -c1-32
 }
 
+# Runs an install step without its output and shows the output when the step fails.
+quiet() {
+  local log="$WORK_DIR/step.log"
+  if ! "$@" > "$log" 2>&1; then
+    echo "" >&2
+    echo "Error: this step failed: $1 $2 ${3:-}" >&2
+    tail -n 30 "$log" >&2
+    exit 1
+  fi
+}
+
 POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(generate_secret)}"
 REDIS_PASSWORD="${REDIS_PASSWORD:-$(generate_secret)}"
 JWT_SECRET="${JWT_SECRET:-$(generate_secret)}"
@@ -16,12 +27,19 @@ SETTINGS_ENCRYPTION_KEY="${SETTINGS_ENCRYPTION_KEY:-$(generate_secret)}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-$(generate_secret)}"
 GRAFANA_ADMIN_PASSWORD="${GRAFANA_ADMIN_PASSWORD:-$(generate_secret)}"
 
-POSTGRES_HOST="${POSTGRES_HOST:-${RELEASE}-postgresql}"
+POSTGRES_HOST="${POSTGRES_HOST:-}"
 POSTGRES_PORT="${POSTGRES_PORT:-5432}"
 POSTGRES_DB="${POSTGRES_DB:-evtivity}"
 POSTGRES_USER="${POSTGRES_USER:-evtivity}"
-REDIS_HOST="${REDIS_HOST:-${RELEASE}-redis-master}"
+REDIS_HOST="${REDIS_HOST:-}"
 REDIS_PORT="${REDIS_PORT:-6379}"
+
+# The chart refuses shorter keys. Checked here, before anything is installed.
+if [ "${#JWT_SECRET}" -lt 32 ] || [ "${#SETTINGS_ENCRYPTION_KEY}" -lt 32 ]; then
+  echo "Error: JWT_SECRET and SETTINGS_ENCRYPTION_KEY need at least 32 characters each."
+  echo "Create one with: openssl rand -hex 32"
+  exit 1
+fi
 
 # Bitnami chart versions of the bundled PostgreSQL and Redis, tested with this
 # chart. Redis 25.5.3 is the newest chart before 27 (no 26 was published). From
@@ -31,8 +49,6 @@ REDIS_PORT="${REDIS_PORT:-6379}"
 # directory") when auth.acl.users is set.
 POSTGRES_CHART_VERSION="${POSTGRES_CHART_VERSION:-18.12.4}"
 REDIS_CHART_VERSION="${REDIS_CHART_VERSION:-25.5.3}"
-
-DATABASE_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}"
 
 # Each service connects to Redis as its own ACL user. Users, keys, channels and
 # commands are in redis/acl-rules.conf. REDIS_PASSWORD stays the password of the
@@ -166,23 +182,33 @@ if [ "$INSTALL_MONITORING" = "y" ]; then
   fi
 fi
 
-if [ "$INSTALL_POSTGRES" != "y" ] && [ -z "$POSTGRES_HOST" ]; then
+# Connection details of external servers. A host set in the environment skips the questions.
+if [ "$INSTALL_POSTGRES" = "y" ]; then
+  POSTGRES_HOST="${RELEASE}-postgresql"
+elif [ -z "$POSTGRES_HOST" ]; then
   read -r -p "PostgreSQL host: " POSTGRES_HOST
-  read -r -p "PostgreSQL port [5432]: " POSTGRES_PORT
-  POSTGRES_PORT="${POSTGRES_PORT:-5432}"
-  read -r -p "PostgreSQL database [evtivity]: " POSTGRES_DB
-  POSTGRES_DB="${POSTGRES_DB:-evtivity}"
-  read -r -p "PostgreSQL user [evtivity]: " POSTGRES_USER
-  POSTGRES_USER="${POSTGRES_USER:-evtivity}"
+  read -r -p "PostgreSQL port [$POSTGRES_PORT]: " answer
+  POSTGRES_PORT="${answer:-$POSTGRES_PORT}"
+  read -r -p "PostgreSQL database [$POSTGRES_DB]: " answer
+  POSTGRES_DB="${answer:-$POSTGRES_DB}"
+  read -r -p "PostgreSQL user [$POSTGRES_USER]: " answer
+  POSTGRES_USER="${answer:-$POSTGRES_USER}"
   read -r -s -p "PostgreSQL password: " POSTGRES_PASSWORD
   echo ""
-  DATABASE_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}"
+fi
+DATABASE_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}"
+
+if [ "$INSTALL_REDIS" = "y" ]; then
+  REDIS_HOST="${RELEASE}-redis-master"
+elif [ -z "$REDIS_HOST" ]; then
+  read -r -p "Redis host: " REDIS_HOST
+  read -r -p "Redis port [$REDIS_PORT]: " answer
+  REDIS_PORT="${answer:-$REDIS_PORT}"
 fi
 
-if [ "$INSTALL_REDIS" != "y" ] && [ -z "$REDIS_HOST" ]; then
-  read -r -p "Redis host: " REDIS_HOST
-  read -r -p "Redis port [6379]: " REDIS_PORT
-  REDIS_PORT="${REDIS_PORT:-6379}"
+if [ -z "$POSTGRES_HOST" ] || [ -z "$REDIS_HOST" ]; then
+  echo "Error: an external PostgreSQL and Redis each need a host name."
+  exit 1
 fi
 
 # --- Names for the OCPP TLS server certificate ---
@@ -244,21 +270,20 @@ echo ""
 
 if [ "$GATEWAY_CLASS" = "istio" ]; then
   # --- Install Istio ---
-  if ! helm list -n istio-system 2>/dev/null | grep -q "istiod"; then
+  # Installed with Helm or with istioctl: the second leaves no Helm release, only the deployment.
+  if ! kubectl get deployment istiod --namespace istio-system > /dev/null 2>&1; then
     echo "Installing Istio..."
     helm repo add istio https://istio-release.storage.googleapis.com/charts
     helm repo update istio
 
-    helm install istio-base istio/base \
+    quiet helm install istio-base istio/base \
       --namespace istio-system \
       --create-namespace \
-      --wait --timeout 5m \
-      > /dev/null 2>&1
+      --wait --timeout 5m
 
-    helm install istiod istio/istiod \
+    quiet helm install istiod istio/istiod \
       --namespace istio-system \
-      --wait --timeout 5m \
-      > /dev/null 2>&1
+      --wait --timeout 5m
 
     echo "Istio ready."
   else
@@ -268,12 +293,11 @@ else
   # --- Install Envoy Gateway ---
   if ! helm list -A 2>/dev/null | grep -q "eg "; then
     echo "Installing Envoy Gateway..."
-    helm install eg oci://docker.io/envoyproxy/gateway-helm \
+    quiet helm install eg oci://docker.io/envoyproxy/gateway-helm \
       --version v1.3.2 \
       --namespace envoy-gateway-system \
       --create-namespace \
-      --wait --timeout 5m \
-      > /dev/null 2>&1
+      --wait --timeout 5m
     echo "Envoy Gateway ready."
   else
     echo "Envoy Gateway already installed."
@@ -283,15 +307,30 @@ fi
 # Ensure Gateway API CRDs are present
 if ! kubectl get crd gateways.gateway.networking.k8s.io >/dev/null 2>&1; then
   echo "Installing Gateway API CRDs..."
-  kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/standard-install.yaml > /dev/null 2>&1
+  quiet kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/standard-install.yaml
   echo "Gateway API CRDs ready."
 fi
+
+# The Envoy Gateway chart creates no GatewayClass, and without one the Gateway gets no address.
+if [ "$GATEWAY_CLASS" = "eg" ] && ! kubectl get gatewayclass eg > /dev/null 2>&1; then
+  kubectl apply -f - > /dev/null <<EOF
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: eg
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+EOF
+fi
+
+# The Secrets below need the namespace, also with external databases, where no Helm step made it yet.
+kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f - > /dev/null
 
 # --- Install PostgreSQL ---
 if [ "$INSTALL_POSTGRES" = "y" ]; then
   echo "Installing PostgreSQL..."
   helm repo add bitnami https://charts.bitnami.com/bitnami &>/dev/null || true
-  helm upgrade --install "${RELEASE}-postgresql" bitnami/postgresql \
+  quiet helm upgrade --install "${RELEASE}-postgresql" bitnami/postgresql \
     --version "$POSTGRES_CHART_VERSION" \
     --namespace "$NAMESPACE" \
     --create-namespace \
@@ -299,8 +338,7 @@ if [ "$INSTALL_POSTGRES" = "y" ]; then
     --set auth.username="$POSTGRES_USER" \
     --set auth.password="$POSTGRES_PASSWORD" \
     --set auth.database="$POSTGRES_DB" \
-    --set "primary.initdb.scripts.grant-schema\\.sql=GRANT CREATE ON DATABASE $POSTGRES_DB TO $POSTGRES_USER;" \
-    > /dev/null 2>&1
+    --set "primary.initdb.scripts.grant-schema\\.sql=GRANT CREATE ON DATABASE $POSTGRES_DB TO $POSTGRES_USER;"
   echo "PostgreSQL ready."
 else
   echo "Skipping bundled PostgreSQL (using $POSTGRES_HOST:$POSTGRES_PORT)."
@@ -309,7 +347,6 @@ fi
 # --- Redis TLS certificate (bundled Redis, REDIS_TLS=true) ---
 REDIS_TLS_ARGS=()
 if [ "$REDIS_TLS" = "true" ] && [ "$INSTALL_REDIS" = "y" ]; then
-  kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f - > /dev/null
   REDIS_TLS_DNS=(
     "${RELEASE}-redis-master"
     "${RELEASE}-redis-master.${NAMESPACE}"
@@ -392,7 +429,7 @@ if [ "$INSTALL_REDIS" = "y" ]; then
   # Secret with lookup, which renders the users without a password under
   # helm template or Argo CD.
   (umask 077 && redis_acl_values > "$WORK_DIR/redis-acl.yaml")
-  helm upgrade --install "${RELEASE}-redis" bitnami/redis \
+  quiet helm upgrade --install "${RELEASE}-redis" bitnami/redis \
     --version "$REDIS_CHART_VERSION" \
     --namespace "$NAMESPACE" \
     --create-namespace \
@@ -401,8 +438,7 @@ if [ "$INSTALL_REDIS" = "y" ]; then
     --set auth.password="$REDIS_PASSWORD" \
     --set replica.replicaCount=0 \
     -f "$WORK_DIR/redis-acl.yaml" \
-    ${REDIS_TLS_ARGS[@]+"${REDIS_TLS_ARGS[@]}"} \
-    > /dev/null 2>&1
+    ${REDIS_TLS_ARGS[@]+"${REDIS_TLS_ARGS[@]}"}
   echo "Redis ready."
 else
   echo "Skipping bundled Redis (using $REDIS_HOST:$REDIS_PORT)."
@@ -446,20 +482,18 @@ openssl x509 -req -in "$CERT_DIR/client.csr" \
 
 # Delete existing secrets if present, then create fresh
 kubectl delete secret "$OCPP_TLS_SECRET" --namespace "$NAMESPACE" --ignore-not-found > /dev/null 2>&1
-kubectl create secret generic "$OCPP_TLS_SECRET" \
+quiet kubectl create secret generic "$OCPP_TLS_SECRET" \
   --namespace "$NAMESPACE" \
   --from-file=tls.crt="$CERT_DIR/tls.crt" \
   --from-file=tls.key="$CERT_DIR/tls.key" \
-  --from-file=ca.crt="$CERT_DIR/ca.pem" \
-  > /dev/null 2>&1
+  --from-file=ca.crt="$CERT_DIR/ca.pem"
 
 kubectl delete secret "$CSS_TLS_SECRET" --namespace "$NAMESPACE" --ignore-not-found > /dev/null 2>&1
-kubectl create secret generic "$CSS_TLS_SECRET" \
+quiet kubectl create secret generic "$CSS_TLS_SECRET" \
   --namespace "$NAMESPACE" \
   --from-file=client.pem="$CERT_DIR/client.pem" \
   --from-file=client-key.pem="$CERT_DIR/client-key.pem" \
-  --from-file=ca.pem="$CERT_DIR/ca.pem" \
-  > /dev/null 2>&1
+  --from-file=ca.pem="$CERT_DIR/ca.pem"
 
 echo "OCPP mTLS and CSS client certificates ready."
 
@@ -494,6 +528,9 @@ echo "Installing EVtivity CSMS..."
 CSMS_WAIT_ARGS=(--wait --timeout "${CSMS_WAIT_TIMEOUT:-15m}")
 if [ "${CSMS_WAIT:-true}" = "false" ]; then
   CSMS_WAIT_ARGS=()
+elif kubectl config current-context 2>/dev/null | grep -q minikube; then
+  echo "On minikube, run 'minikube tunnel' in another terminal now and keep it open:"
+  echo "this step waits until the OCPP TLS LoadBalancer has an address."
 fi
 helm upgrade --install "$RELEASE" "$CHART_DIR" \
   --namespace "$NAMESPACE" \

@@ -62,17 +62,20 @@ The script prompts for gateway implementation (Istio or Envoy Gateway), installs
 To provide your own secrets:
 
 ```bash
-POSTGRES_PASSWORD=mypass REDIS_PASSWORD=mypass JWT_SECRET=mysecret SETTINGS_ENCRYPTION_KEY=mykey ./scripts/install.sh
+JWT_SECRET="$(openssl rand -hex 32)" SETTINGS_ENCRYPTION_KEY="$(openssl rand -hex 32)" \
+  POSTGRES_PASSWORD="<password>" REDIS_PASSWORD="<password>" ./scripts/install.sh
 ```
+
+`JWT_SECRET` and `SETTINGS_ENCRYPTION_KEY` need at least 32 characters. Use letters and digits only in the passwords: they become part of a connection URL.
 
 The bundled PostgreSQL and Redis use pinned Bitnami chart versions that were tested with this chart (PostgreSQL 18.12.4, Redis 25.5.3). `POSTGRES_CHART_VERSION` and `REDIS_CHART_VERSION` override them. Redis chart 27 and later do not start with the per-service ACL users: they mount the ACL file into a read-only configuration volume.
 
 The script installs the CSMS chart with `helm upgrade --install --wait` (timeout `CSMS_WAIT_TIMEOUT`, default `15m`). Helm then also waits for the OCPP TLS LoadBalancer to get an address. On a cluster without a load balancer provider (kind, or minikube without `minikube tunnel` or the metallb addon), set `CSMS_WAIT=false`.
 
-To use external databases instead of bundled ones:
+To use external databases instead of bundled ones, answer `n` to the PostgreSQL or Redis question. The script then asks for the connection details. It skips the questions of a server whose host is set in the environment:
 
 ```bash
-POSTGRES_HOST=db.example.com REDIS_HOST=redis.example.com ./scripts/install.sh
+POSTGRES_HOST=db.example.com POSTGRES_PASSWORD="<password>" REDIS_HOST=redis.example.com ./scripts/install.sh
 ```
 
 ## Uninstall
@@ -81,7 +84,7 @@ POSTGRES_HOST=db.example.com REDIS_HOST=redis.example.com ./scripts/install.sh
 ./scripts/uninstall.sh
 ```
 
-Removes all Helm releases and prompts to delete PVCs and the namespace.
+Removes all Helm releases and the Secrets of the install script, then asks whether to delete the PVCs. The namespace stays; delete it with `kubectl delete namespace evtivity`.
 
 ## Upgrading
 
