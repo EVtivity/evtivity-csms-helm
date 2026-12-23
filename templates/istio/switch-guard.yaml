@@ -1,0 +1,25 @@
+{{- /*
+Refuses an upgrade that turns the encryption on or off in one step, because pods with and without it
+would then refuse each other during the rollout. Renders nothing. helm template and Argo CD cannot
+read the cluster, so they skip it (README, "Turn It On or Off").
+*/}}
+{{- $strict := and (include "evtivity-csms.mesh" .) (eq (include "evtivity-csms.meshMode" .) "STRICT") }}
+{{- if and $strict .Release.IsUpgrade }}
+{{- range (lookup "v1" "Pod" .Release.Namespace "").items }}
+{{- $labels := .metadata.labels | default dict }}
+{{- if and (eq (get $labels "app.kubernetes.io/instance") $.Release.Name) (eq (get $labels "app.kubernetes.io/part-of") "evtivity-csms") (eq .status.phase "Running") (ne (get $labels "istio.io/dataplane-mode") "ambient") }}
+{{- fail (printf "istio.mesh: pod %s is not in the mesh yet, so the rules would cut its connections. Upgrade with istio.mesh=ambient and istio.peerAuthentication.mode=PERMISSIVE first, wait until the old pods are gone, then upgrade with STRICT." .metadata.name) }}
+{{- end }}
+{{- end }}
+{{- else if and (not (include "evtivity-csms.mesh" .)) .Release.IsUpgrade (.Capabilities.APIVersions.Has "security.istio.io/v1/PeerAuthentication") }}
+{{- range $component := list "api" "ocpp" "worker" "csms" "portal" }}
+{{- $name := printf "%s-%s" (include "evtivity-csms.fullname" $) $component }}
+{{- $deployment := lookup "apps/v1" "Deployment" $.Release.Namespace $name }}
+{{- if eq (dig "spec" "template" "metadata" "labels" "istio.io/dataplane-mode" "" ($deployment | default dict)) "ambient" }}
+{{- $peer := lookup "security.istio.io/v1" "PeerAuthentication" $.Release.Namespace $name }}
+{{- if eq (dig "spec" "mtls" "mode" "" ($peer | default dict)) "STRICT" }}
+{{- fail "istio.mesh: the running pods accept encrypted connections only, so new pods without it could not reach them. Upgrade with istio.mesh=ambient and istio.peerAuthentication.mode=PERMISSIVE first, then with istio.mesh=none." }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

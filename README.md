@@ -81,6 +81,8 @@ The bundled PostgreSQL and Redis use pinned Bitnami chart versions that were tes
 
 The script installs the CSMS chart with `helm upgrade --install --wait` (timeout `CSMS_WAIT_TIMEOUT`, default `15m`). Helm then also waits for the OCPP TLS LoadBalancer to get an address. On a cluster without a load balancer provider (kind, or minikube without `minikube tunnel` or the metallb addon), set `CSMS_WAIT=false`.
 
+To serve your own domain, set `DOMAIN=example.com` or answer the question of the script. The gateway then serves `csms.`, `portal.`, `api.`, `ocpp.` and `ocpi.example.com`, and the OCPP TLS certificate names `ocpp.example.com`. Point these names to the address of the gateway. A second run keeps the domain. The gateway serves HTTP: for HTTPS, set your own `gatewayAPI.gateway.listeners` with a certificate.
+
 To use external databases instead of bundled ones, answer `n` to the PostgreSQL or Redis question. The script then asks for the connection details. A server whose host is set in the environment counts as external, and the script asks only for its missing passwords:
 
 ```bash
@@ -93,7 +95,7 @@ POSTGRES_HOST=db.example.com POSTGRES_PASSWORD="<password>" REDIS_HOST=redis.exa
 ./scripts/uninstall.sh
 ```
 
-Removes all Helm releases and the Secrets of the install script, then asks whether to delete the PVCs. The namespace stays; delete it with `kubectl delete namespace evtivity`.
+Removes all Helm releases and the Secrets of the install script, then asks whether to delete the PVCs. The namespace stays; delete it with `kubectl delete namespace evtivity`. Istio or Envoy Gateway stays too, because other applications may use it. The script prints how to remove Istio.
 
 ## Upgrading
 
@@ -254,7 +256,7 @@ Or set `redisAcl.admin` (and `redisAcl.aclFile` when the Redis loads its ACL fil
 
 ### Redis TLS
 
-Off by default. With TLS on, the per-service passwords and all Redis traffic are encrypted between the pods and Redis, which sits outside the Istio mesh.
+Off by default. With TLS on, the per-service passwords and all Redis traffic are encrypted between the pods and Redis. The bundled Redis does not need it with `istio.mesh: ambient`, which encrypts the same traffic.
 
 **Bundled Redis.** Run `REDIS_TLS=true ./scripts/install.sh` (or answer yes to the TLS prompt). The script stores the Redis server certificate in the Secret `<release>-redis-tls` (`tls.crt`, `tls.key`, `ca.crt`), starts Bitnami Redis with TLS only on port 6379 (`tls.enabled`, no client certificates), switches the service URLs to `rediss://`, and sets `redisTls.enabled` and `redisTls.caSecret`. The certificate covers `<release>-redis-master` (short, namespace, and cluster names), the headless pod names, and `localhost`.
 
@@ -429,7 +431,7 @@ Enabled by default. Creates a LoadBalancer service on port 8443 for direct stati
 
 The install script generates self-signed certificates automatically. The server certificate keeps `CN=EVtivity OCPP Server` and lists the names stations connect to as subjectAltName entries, so stations that verify the hostname accept it:
 
-- The OCPP gateway route host(s) from `gatewayAPI.routes` in `values.yaml` (default `ocpp.evtivity.local`). Set `OCPP_TLS_HOSTS` (comma-separated DNS names) to use other names, such as the DNS name of the TLS LoadBalancer.
+- `ocpp.<DOMAIN>` (default `ocpp.evtivity.local`). Set `OCPP_TLS_HOSTS` (comma-separated DNS names) to use other names, such as the DNS name of the TLS LoadBalancer.
 - The IP addresses in `OCPP_TLS_IPS` (comma-separated), for stations that connect to the TLS LoadBalancer by IP.
 - The in-cluster OCPP Service names (`<release>-ocpp`, `<release>-ocpp.<namespace>`, `.svc`, `.svc.cluster.local`), used by the simulator.
 
@@ -452,21 +454,97 @@ ocpp:
 
 The Secret must contain `tls.crt`, `tls.key`, and `ca.crt`.
 
-### Istio Policies
+### Traffic Between the Services
 
-When Istio is selected:
+By default the traffic between the services inside the cluster is neither encrypted nor restricted. Each gateway has its own option. Both are off by default, and `scripts/install.sh` asks for them.
 
-- **PeerAuthentication**: Requires mTLS between pods with an Istio sidecar
-- **AuthorizationPolicy**: Each service only accepts traffic from the Istio gateway
+| Gateway | Option | Encrypts | Refuses callers that a service does not need |
+|---------|--------|----------|----------------------------------------------|
+| Istio | `istio.mesh: ambient` (`ENCRYPT_TRAFFIC=true`) | Yes | Yes |
+| Envoy Gateway | `networkPolicy.enabled: true` (`NETWORK_POLICY=true`) | No | Yes, if the cluster network enforces NetworkPolicies |
 
-Both apply only to pods with an Istio sidecar. The install script does not add the sidecar, so by default the traffic between the services inside the cluster is neither encrypted nor restricted. Limit it with NetworkPolicies of your cluster where you need that.
+Both use the same list of connections:
+
+| Service | Port | Allowed callers |
+|---------|------|-----------------|
+| api | 7102 | Gateway, portal, worker |
+| api, metrics | 9091 | Prometheus |
+| ocpp | 7103 | Gateway, simulator, worker |
+| ocpp, TLS | 8443 | Everyone. Stations bring their own TLS |
+| ocpi | 7104 | Gateway, OCPI simulators |
+| OCPI simulators | 7105, 7106 | ocpi |
+| csms, portal | 7100, 7101 | Gateway |
+| worker, metrics | 9092 | Prometheus |
+| worker, conformance test responder | Port of `worker.env.octtOcspResponderUrl` | ocpp |
+| Prometheus | 9090 | Grafana |
+| Loki | 3100 | Grafana, Alloy |
+| PostgreSQL (bundled) | 5432 | api, ocpp, ocpi, worker, simulator, migration, seed jobs, credential rotation |
+| Redis (bundled) | 6379 | api, ocpp, ocpi, worker, simulator, ACL sync, credential rotation |
+
+- Kubernetes health checks and `kubectl port-forward` keep working.
+- The rules cover only the pods of this release and the bundled PostgreSQL and Redis. For an external PostgreSQL or Redis use TLS.
+- To admit another caller, such as your own Prometheus or a database backup job, add an `AuthorizationPolicy` or a `NetworkPolicy` of your own for that service. The rules add up.
+
+#### Encryption with Istio
+
+`istio.mesh: ambient` uses the [ambient mode](https://istio.io/latest/docs/ambient/overview/) of Istio: one proxy per node (`ztunnel`) encrypts the traffic, and the pods stay as they are. The cluster needs istiod with the ambient profile, the Istio CNI plugin and ztunnel. On a cluster without Istio the script installs all of them (`ISTIO_VERSION`, default 1.32.2) and sets the platform value for minikube, GKE, k3s, k3d and MicroK8s (`ISTIO_PLATFORM` overrides it). See the [platform requirements of Istio](https://istio.io/latest/docs/ambient/install/platform-prerequisites/) for EKS, OpenShift and Cilium.
+
+With the option on, every component runs under a service account of its own, `<release>-<component>`. Move image pull secrets or cloud permissions that you attached to the service account `default` to these accounts first.
+
+##### Turn It On or Off
+
+A pod outside the mesh cannot reach a pod that accepts encrypted connections only. So a running install changes in two steps, in both directions. A second run of `scripts/install.sh` does both steps. The databases restart once. With Helm:
+
+```bash
+# Step 1: every pod in the mesh, nothing refused yet
+helm upgrade evtivity . -n evtivity --reuse-values \
+  --set istio.mesh=ambient --set istio.peerAuthentication.mode=PERMISSIVE
+kubectl rollout status deployment -n evtivity -l app.kubernetes.io/part-of=evtivity-csms
+
+# Step 2, on: refuse unencrypted connections and unknown callers
+helm upgrade evtivity . -n evtivity --reuse-values --set istio.peerAuthentication.mode=STRICT
+
+# Step 2, off: take the pods out of the mesh
+helm upgrade evtivity . -n evtivity --reuse-values \
+  --set istio.mesh=none --set istio.peerAuthentication.mode=STRICT
+```
+
+The chart refuses the upgrade when you skip step 1. `helm template` and Argo CD cannot read the cluster, so there the check does not run.
+
+`helm rollback` runs no check. Roll back to a revision without encryption freely. To return to a revision with `STRICT` from one without encryption, run the two steps instead.
+
+If you install the Bitnami PostgreSQL and Redis yourself, put their pods into the mesh too, and turn off their own network policy, which refuses the tunnel port 15008: `primary.podLabels."istio\.io/dataplane-mode"=ambient` and `primary.networkPolicy.enabled=false` for PostgreSQL, `master.podLabels."istio\.io/dataplane-mode"=ambient` and `networkPolicy.enabled=false` for Redis.
+
+##### Add the Ambient Parts to an Existing Istio
+
+The script never changes an Istio it finds. It stops when the ambient parts are missing. Add them with the version you run, and with `--set global.platform=<platform>` where Istio asks for it:
+
+```bash
+CHARTS="--repo https://blob.istio.io/istio-release/charts --version <your version> -n istio-system --wait"
+helm upgrade istiod istiod $CHARTS --reuse-values --set profile=ambient
+helm install istio-cni cni $CHARTS --set profile=ambient
+helm install ztunnel ztunnel $CHARTS
+kubectl rollout restart deployment -n evtivity -l gateway.istio.io/managed
+```
+
+#### Network Policies with Envoy Gateway
+
+`networkPolicy.enabled: true` renders one ingress `NetworkPolicy` per service. The chart refuses it together with `istio.enabled: true`. It restarts no pod.
+
+Many clusters accept network policies and ignore them: the network plugin must enforce them (Calico, Cilium, GKE Dataplane V2, EKS with network policies turned on; not the default network of minikube). `scripts/install.sh` tries a refused connection after the install and warns you when it gets through.
+
+The rules admit the proxy pods of Envoy Gateway in the namespace `envoy-gateway-system`. For another gateway, name where it connects from:
 
 ```yaml
-istio:
+networkPolicy:
   enabled: true
-  peerAuthentication:
-    mode: STRICT
+  gatewayFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx
 ```
+
+The Bitnami PostgreSQL and Redis charts render a network policy that admits everyone on the database port. Network policies add up, so the script turns theirs off. Do the same if you install them yourself (`primary.networkPolicy.enabled=false`, `networkPolicy.enabled=false`).
 
 ### Monitoring
 

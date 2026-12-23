@@ -1,0 +1,53 @@
+{{- $np := .Values.networkPolicy | default dict }}
+{{- if $np.enabled }}
+{{- if .Values.istio.enabled }}
+{{- fail "networkPolicy.enabled is for installs without Istio. With Istio set istio.mesh=ambient: it restricts the traffic between the services and encrypts it." }}
+{{- end }}
+{{- $fullname := include "evtivity-csms.fullname" . }}
+{{- $gatewayFrom := $np.gatewayFrom | default list }}
+{{- if not $gatewayFrom }}
+{{- /* Envoy Gateway runs the proxy pods of every Gateway in its own namespace. */}}
+{{- range (include "evtivity-csms.gateways" . | fromYaml).gateways }}
+{{- $gatewayFrom = append $gatewayFrom (dict
+  "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" "envoy-gateway-system"))
+  "podSelector" (dict "matchLabels" (dict
+    "gateway.envoyproxy.io/owning-gateway-name" .name
+    "gateway.envoyproxy.io/owning-gateway-namespace" .namespace))) }}
+{{- end }}
+{{- end }}
+{{- range (include "evtivity-csms.connections" . | fromYaml).listeners }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullname }}-{{ .component }}
+  labels:
+    {{- include "evtivity-csms.componentLabels" (dict "context" $ "component" .component) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "evtivity-csms.listenerSelectorLabels" (dict "context" $ "component" .component) | nindent 6 }}
+  policyTypes: [Ingress]
+  # Whatever no rule names is refused, on every port. The kubelet always reaches its pods.
+  {{- with .ports }}
+  ingress:
+    {{- range . }}
+    - ports:
+        - port: {{ int .port }}
+          protocol: TCP
+      {{- if not .everyone }}
+      from:
+        {{- range .callers }}
+        {{- if eq . "gateway" }}
+        {{- toYaml $gatewayFrom | nindent 8 }}
+        {{- else }}
+        - podSelector:
+            matchLabels:
+              {{- include "evtivity-csms.componentSelectorLabels" (dict "context" $ "component" .) | nindent 14 }}
+        {{- end }}
+        {{- end }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- end }}

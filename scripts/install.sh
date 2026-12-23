@@ -51,6 +51,10 @@ REDIS_PORT="${REDIS_PORT:-6379}"
 POSTGRES_CHART_VERSION="${POSTGRES_CHART_VERSION:-18.12.4}"
 REDIS_CHART_VERSION="${REDIS_CHART_VERSION:-25.5.3}"
 
+# Istio version for a cluster without Istio, tested with this chart. Not older than 1.32.2, the
+# first 1.32 release without known vulnerabilities.
+ISTIO_VERSION="${ISTIO_VERSION:-1.32.2}"
+
 # Each service connects to Redis as its own ACL user. Users, keys, channels and
 # commands are in redis/acl-rules.conf. REDIS_PASSWORD stays the password of the
 # Redis default (admin) user, which no service uses.
@@ -60,6 +64,27 @@ REDIS_ACL_USERS="api ocpp ocpi worker css"
 # Temporary files (certificates, Redis ACL values with passwords), removed on exit.
 WORK_DIR=$(mktemp -d)
 trap 'rm -rf "$WORK_DIR"' EXIT
+
+# Own list of Helm repositories: "helm install --repo" fails with "no cached repo found" when a
+# repository of the user has no downloaded index.
+export HELM_REPOSITORY_CONFIG="$WORK_DIR/helm/repositories.yaml"
+export HELM_REPOSITORY_CACHE="$WORK_DIR/helm/cache"
+
+# The value of global.platform that Istio's ambient mode needs, from the first node, or nothing.
+# ISTIO_PLATFORM overrides it.
+istio_platform() {
+  local node
+  if [ -n "${ISTIO_PLATFORM:-}" ]; then printf '%s' "$ISTIO_PLATFORM"; return; fi
+  node="$(kubectl get nodes -o 'jsonpath={.items[0].metadata.name} {.items[0].spec.providerID} {.items[0].status.nodeInfo.kubeletVersion} {.items[0].status.nodeInfo.containerRuntimeVersion} {.items[0].metadata.labels}')"
+  case "$node" in
+    *'"minikube.k8s.io/'*) case "$node" in *" docker://"*) printf minikube ;; esac ;;
+    *" gce://"* | *'"cloud.google.com/gke-'*) printf gke ;;
+    k3d-*) printf k3d ;;
+    *"+k3s"*) printf k3s ;;
+    *'"microk8s.io/'*) printf microk8s ;;
+    *'"node.openshift.io/'*) printf openshift ;;
+  esac
+}
 
 redis_password_of() {
   local var
@@ -129,6 +154,87 @@ case "$GATEWAY_CHOICE" in
     exit 1
     ;;
 esac
+
+# --- Protect the traffic between the services? ---
+# With Istio: encrypted and restricted (ENCRYPT_TRAFFIC=true or false skips the question).
+# With Envoy Gateway: restricted by network policies (NETWORK_POLICY=true or false).
+# The default answer is what the running install has.
+PART_OF="app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/part-of=evtivity-csms"
+MESH_BEFORE=none
+if kubectl get deployment --namespace "$NAMESPACE" -l "$PART_OF" \
+  -o 'jsonpath={.items[*].spec.template.metadata.labels.istio\.io/dataplane-mode}' 2>/dev/null | grep -q ambient; then
+  MESH_BEFORE=ambient
+fi
+
+# ask_yes_no <question> <default y or n>: true or false.
+ask_yes_no() {
+  local answer
+  read -r -p "$1 (y/n) [$2]: " answer
+  if [ "${answer:-$2}" = "y" ]; then echo true; else echo false; fi
+}
+
+case "${ENCRYPT_TRAFFIC:-false} ${NETWORK_POLICY:-false} $ISTIO_ENABLED" in
+  "true false true" | "false true false" | "false false "*) ;;
+  *)
+    echo "Error: ENCRYPT_TRAFFIC=true needs Istio, NETWORK_POLICY=true needs Envoy Gateway. Both take true or false."
+    exit 1
+    ;;
+esac
+if [ "$ISTIO_ENABLED" = "true" ]; then
+  if [ -z "${ENCRYPT_TRAFFIC:-}" ]; then
+    default=n
+    [ "$MESH_BEFORE" = "ambient" ] && default=y
+    ENCRYPT_TRAFFIC="$(ask_yes_no "Encrypt the traffic between the services?" "$default")"
+  fi
+  NETWORK_POLICY=false
+else
+  ENCRYPT_TRAFFIC=false
+  if [ -z "${NETWORK_POLICY:-}" ]; then
+    default=n
+    [ -n "$(kubectl get networkpolicy --namespace "$NAMESPACE" -l "$PART_OF" -o name 2>/dev/null)" ] && default=y
+    NETWORK_POLICY="$(ask_yes_no "Restrict the traffic between the services with network policies?" "$default")"
+  fi
+fi
+MESH=none
+[ "$ENCRYPT_TRAFFIC" = "true" ] && MESH=ambient
+
+# Installed with Helm or with istioctl, which leaves no Helm release, also under a revision name.
+ISTIO_INSTALLED=false
+if [ "$ISTIO_ENABLED" = "true" ] &&
+  [ -n "$(kubectl get deployment -l app=istiod --namespace istio-system -o name 2>/dev/null)" ]; then
+  ISTIO_INSTALLED=true
+fi
+
+# An Istio without its ambient parts would leave the pods unencrypted or cut off: stop before
+# anything changes, and never change an Istio that other applications may use.
+if [ "$MESH" = "ambient" ] && [ "$ISTIO_INSTALLED" = "true" ]; then
+  missing=""
+  kubectl get deployment -l app=istiod --namespace istio-system \
+    -o 'jsonpath={.items[*].spec.template.spec.containers[*].env[?(@.name=="PILOT_ENABLE_AMBIENT")].value}' 2>/dev/null |
+    grep -q true || missing="$missing istiod with the ambient profile,"
+  [ -n "$(kubectl get pods -A -l k8s-app=istio-cni-node -o name 2>/dev/null)" ] || missing="$missing the Istio CNI plugin,"
+  [ -n "$(kubectl get pods -A -l app=ztunnel -o name 2>/dev/null)" ] || missing="$missing ztunnel,"
+  if [ -n "$missing" ]; then
+    echo "Error: the Istio of this cluster cannot encrypt the traffic between the services. It misses:${missing%,}."
+    echo "Add the ambient parts first (README, \"Add the Ambient Parts to an Existing Istio\"), then run this script again."
+    echo "Nothing was changed."
+    exit 1
+  fi
+fi
+
+# --- Domain ---
+# DOMAIN=example.com serves csms., portal., api., ocpp. and ocpi.example.com. A second run keeps it.
+DEFAULT_DOMAIN="evtivity.local"
+DOMAIN_BEFORE="$(kubectl get configmap "${RELEASE}-config" --namespace "$NAMESPACE" -o 'jsonpath={.data.COOKIE_DOMAIN}' 2>/dev/null || true)"
+DOMAIN_BEFORE="${DOMAIN_BEFORE#.}"
+if [ -z "${DOMAIN:-}" ]; then
+  read -r -p "Domain of the web addresses [${DOMAIN_BEFORE:-$DEFAULT_DOMAIN}]: " DOMAIN
+  DOMAIN="${DOMAIN:-${DOMAIN_BEFORE:-$DEFAULT_DOMAIN}}"
+fi
+if ! echo "$DOMAIN" | grep -Eq '^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?$'; then
+  echo "Invalid domain: $DOMAIN (example: example.com)"
+  exit 1
+fi
 
 # --- Install bundled PostgreSQL and Redis? ---
 # A host set in the environment names an external server, so there is nothing to ask.
@@ -244,8 +350,7 @@ fi
 # --- Names for the OCPP TLS server certificate ---
 # Stations that verify the hostname reject a certificate without a matching
 # subjectAltName. Checked here, before anything is installed.
-# OCPP_TLS_HOSTS: comma-separated DNS names. Default: the OCPP gateway route
-#   host(s) in values.yaml.
+# OCPP_TLS_HOSTS: comma-separated DNS names. Default: ocpp.<DOMAIN>.
 # OCPP_TLS_IPS: comma-separated IP addresses (e.g. the TLS LoadBalancer IP).
 # The in-cluster OCPP Service names (used by the simulator) are always added.
 # With neither set, a second run keeps the certificate of the first one.
@@ -255,11 +360,7 @@ if [ -z "${OCPP_TLS_HOSTS:-}${OCPP_TLS_IPS:-}" ] &&
   KEEP_OCPP_TLS=true
 fi
 if [ -z "${OCPP_TLS_HOSTS:-}" ]; then
-  OCPP_TLS_HOSTS="$(awk '
-    /^[^[:space:]#]/ { in_gw = ($0 ~ /^gatewayAPI:/) }
-    in_gw && /^[[:space:]]*- host:/ { host = $3 }
-    in_gw && /^[[:space:]]*service:[[:space:]]*ocpp[[:space:]]*$/ && host != "" { print host }
-  ' "$CHART_DIR/values.yaml" | tr -d "\"'" | sort -u | paste -sd, -)"
+  OCPP_TLS_HOSTS="ocpp.${DOMAIN}"
 fi
 OCPP_TLS_IPS="${OCPP_TLS_IPS:-}"
 
@@ -284,7 +385,12 @@ for ip in $(echo "$OCPP_TLS_IPS" | tr ',' ' '); do
   fi
   add_san "IP:$ip"
 done
-[ "$KEEP_OCPP_TLS" = "true" ] || echo "OCPP TLS certificate names: $OCPP_SAN"
+if [ "$KEEP_OCPP_TLS" != "true" ]; then
+  echo "OCPP TLS certificate names: $OCPP_SAN"
+elif [ -n "$DOMAIN_BEFORE" ] && [ "$DOMAIN" != "$DOMAIN_BEFORE" ]; then
+  echo "WARNING: the OCPP TLS certificate stays and does not name ocpp.${DOMAIN}. For a new one, whose CA"
+  echo "every station must then trust, run again with OCPP_TLS_HOSTS=ocpp.${DOMAIN}."
+fi
 
 # --- Redis ACL users: one per service (redis/acl-rules.conf) ---
 # Bundled Redis: passwords are generated unless REDIS_<USER>_PASSWORD is set.
@@ -296,6 +402,7 @@ for user in $REDIS_ACL_USERS; do
     if [ "$INSTALL_REDIS" = "y" ]; then
       printf -v "$var" '%s' "$(generate_secret)"
     else
+      # shellcheck disable=SC2229 # var holds the name of the variable to read
       read -r -s -p "Password of Redis user '$user': " "$var"
       echo ""
     fi
@@ -306,20 +413,26 @@ echo ""
 
 if [ "$GATEWAY_CLASS" = "istio" ]; then
   # --- Install Istio ---
-  # Installed with Helm or with istioctl, which leaves no Helm release, also under a revision name.
-  if [ -z "$(kubectl get deployment -l app=istiod --namespace istio-system -o name 2>/dev/null)" ]; then
+  if [ "$ISTIO_INSTALLED" = "false" ]; then
     echo "Installing Istio..."
-    ISTIO_CHARTS="https://blob.istio.io/istio-release/charts"
-
-    quiet helm install istio-base base --repo "$ISTIO_CHARTS" \
-      --namespace istio-system \
-      --create-namespace \
-      --wait --timeout 5m
-
-    quiet helm install istiod istiod --repo "$ISTIO_CHARTS" \
-      --namespace istio-system \
-      --wait --timeout 5m
-
+    ISTIO_ARGS=(--repo https://blob.istio.io/istio-release/charts --version "$ISTIO_VERSION"
+      --namespace istio-system --wait --timeout 5m)
+    if [ "$MESH" = "ambient" ]; then
+      ISTIO_ARGS+=(--set profile=ambient)
+      platform="$(istio_platform)"
+      if [ "$platform" = "openshift" ]; then
+        echo "Error: on OpenShift install Istio in ambient mode first, then run this script again:"
+        echo "https://istio.io/latest/docs/ambient/install/platform-prerequisites/"
+        exit 1
+      fi
+      [ -z "$platform" ] || ISTIO_ARGS+=(--set "global.platform=$platform")
+    fi
+    quiet helm install istio-base base "${ISTIO_ARGS[@]}" --create-namespace
+    quiet helm install istiod istiod "${ISTIO_ARGS[@]}"
+    if [ "$MESH" = "ambient" ]; then
+      quiet helm install istio-cni cni "${ISTIO_ARGS[@]}"
+      quiet helm install ztunnel ztunnel "${ISTIO_ARGS[@]}"
+    fi
     echo "Istio ready."
   else
     echo "Istio already installed."
@@ -361,6 +474,20 @@ fi
 # The Secrets below need the namespace, also with external databases, where no Helm step made it yet.
 kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f - > /dev/null
 
+# The bundled PostgreSQL and Redis follow the rules of the CSMS chart. Their own network policy goes:
+# it admits everyone on the database port, which would widen those rules, and refuses the tunnel
+# port of the mesh.
+POSTGRES_RULE_ARGS=()
+REDIS_RULE_ARGS=()
+if [ "$MESH" = "ambient" ]; then
+  POSTGRES_RULE_ARGS+=(--set 'primary.podLabels.istio\.io/dataplane-mode=ambient')
+  REDIS_RULE_ARGS+=(--set 'master.podLabels.istio\.io/dataplane-mode=ambient')
+fi
+if [ "$MESH" = "ambient" ] || [ "$NETWORK_POLICY" = "true" ]; then
+  POSTGRES_RULE_ARGS+=(--set primary.networkPolicy.enabled=false)
+  REDIS_RULE_ARGS+=(--set networkPolicy.enabled=false)
+fi
+
 # --- Install PostgreSQL ---
 if [ "$INSTALL_POSTGRES" = "y" ]; then
   echo "Installing PostgreSQL..."
@@ -373,7 +500,8 @@ if [ "$INSTALL_POSTGRES" = "y" ]; then
     --set auth.username="$POSTGRES_USER" \
     --set auth.password="$POSTGRES_PASSWORD" \
     --set auth.database="$POSTGRES_DB" \
-    --set "primary.initdb.scripts.grant-schema\\.sql=GRANT CREATE ON DATABASE $POSTGRES_DB TO $POSTGRES_USER;"
+    --set "primary.initdb.scripts.grant-schema\\.sql=GRANT CREATE ON DATABASE $POSTGRES_DB TO $POSTGRES_USER;" \
+    ${POSTGRES_RULE_ARGS[@]+"${POSTGRES_RULE_ARGS[@]}"}
   echo "PostgreSQL ready."
 else
   echo "Skipping bundled PostgreSQL (using $POSTGRES_HOST:$POSTGRES_PORT)."
@@ -473,6 +601,7 @@ if [ "$INSTALL_REDIS" = "y" ]; then
     --set auth.password="$REDIS_PASSWORD" \
     --set replica.replicaCount=0 \
     -f "$WORK_DIR/redis-acl.yaml" \
+    ${REDIS_RULE_ARGS[@]+"${REDIS_RULE_ARGS[@]}"} \
     ${REDIS_TLS_ARGS[@]+"${REDIS_TLS_ARGS[@]}"}
   echo "Redis ready."
 else
@@ -584,42 +713,80 @@ elif kubectl config current-context 2>/dev/null | grep -q minikube; then
   echo "On minikube, run 'minikube tunnel' in another terminal now and keep it open:"
   echo "this step waits until the OCPP TLS LoadBalancer has an address."
 fi
-helm upgrade --install "$RELEASE" "$CHART_DIR" \
-  --namespace "$NAMESPACE" \
-  ${CSMS_WAIT_ARGS[@]+"${CSMS_WAIT_ARGS[@]}"} \
-  --set fullnameOverride="$RELEASE" \
-  --set 'image.pullSecrets[0].name=ghcr-secret' \
-  --set gatewayAPI.gateway.gatewayClassName="$GATEWAY_CLASS" \
-  --set istio.enabled="$ISTIO_ENABLED" \
-  --set dependencies.postgresHost="$POSTGRES_HOST" \
-  --set dependencies.postgresPort="$POSTGRES_PORT" \
-  --set dependencies.redisHost="$REDIS_HOST" \
-  --set dependencies.redisPort="$REDIS_PORT" \
-  --set secrets.databaseUrl="$DATABASE_URL" \
-  --set secrets.redisUrls.api="$(redis_url_of api)" \
-  --set secrets.redisUrls.ocpp="$(redis_url_of ocpp)" \
-  --set secrets.redisUrls.ocpi="$(redis_url_of ocpi)" \
-  --set secrets.redisUrls.worker="$(redis_url_of worker)" \
-  --set secrets.redisUrls.css="$(redis_url_of css)" \
-  --set redisTls.enabled="$([ -n "$REDIS_TLS_CA_SECRET" ] && echo true || echo false)" \
-  --set redisTls.caSecret="$REDIS_TLS_CA_SECRET" \
-  --set secrets.jwtSecret="$JWT_SECRET" \
-  --set secrets.settingsEncryptionKey="$SETTINGS_ENCRYPTION_KEY" \
-  --set ocpp.tls.enabled=true \
-  --set ocpp.tls.certSecret="$OCPP_TLS_SECRET" \
-  --set css.enabled=true \
-  --set css.tls.enabled=true \
-  --set css.tls.certSecret="$CSS_TLS_SECRET" \
-  --set monitoring.enabled="$MONITORING_ENABLED" \
-  --set monitoring.grafana.adminPassword="$GRAFANA_ADMIN_PASSWORD" \
-  --set monitoring.loki.enabled="$LOKI_ENABLED" \
-  --set monitoring.alloy.enabled="$ALLOY_ENABLED" \
-  --set ocpi.enabled=true \
-  --set ocpiSim.enabled=true \
-  --set ocpiCpoSim.enabled=true \
-  --set initialAdmin.password="$ADMIN_PASSWORD" \
-  --set api.env.cookieDomain=".evtivity.local" \
-  ${ROTATION_ARGS[@]+"${ROTATION_ARGS[@]}"}
+# The host names. Helm replaces lists as a whole, so the file holds them complete.
+{
+  printf 'gatewayAPI:\n  gateway:\n    listeners:\n'
+  printf '      - { name: http, hostname: "*.%s", port: 80, protocol: HTTP }\n  routes:\n' "$DOMAIN"
+  for service in csms ocpp portal api ocpi; do
+    printf '    - { host: %s.%s, rules: [{ path: /, service: %s }] }\n' "$service" "$DOMAIN" "$service"
+  done
+} > "$WORK_DIR/hosts.yaml"
+
+# install_csms <helm options...>: the last options win.
+install_csms() {
+  helm upgrade --install "$RELEASE" "$CHART_DIR" \
+    --namespace "$NAMESPACE" \
+    -f "$WORK_DIR/hosts.yaml" \
+    ${CSMS_WAIT_ARGS[@]+"${CSMS_WAIT_ARGS[@]}"} \
+    --set fullnameOverride="$RELEASE" \
+    --set 'image.pullSecrets[0].name=ghcr-secret' \
+    --set gatewayAPI.gateway.gatewayClassName="$GATEWAY_CLASS" \
+    --set istio.enabled="$ISTIO_ENABLED" \
+    --set istio.mesh="$MESH" \
+    --set networkPolicy.enabled="$NETWORK_POLICY" \
+    --set dependencies.postgresHost="$POSTGRES_HOST" \
+    --set dependencies.postgresPort="$POSTGRES_PORT" \
+    --set dependencies.redisHost="$REDIS_HOST" \
+    --set dependencies.redisPort="$REDIS_PORT" \
+    --set secrets.databaseUrl="$DATABASE_URL" \
+    --set secrets.redisUrls.api="$(redis_url_of api)" \
+    --set secrets.redisUrls.ocpp="$(redis_url_of ocpp)" \
+    --set secrets.redisUrls.ocpi="$(redis_url_of ocpi)" \
+    --set secrets.redisUrls.worker="$(redis_url_of worker)" \
+    --set secrets.redisUrls.css="$(redis_url_of css)" \
+    --set redisTls.enabled="$([ -n "$REDIS_TLS_CA_SECRET" ] && echo true || echo false)" \
+    --set redisTls.caSecret="$REDIS_TLS_CA_SECRET" \
+    --set secrets.jwtSecret="$JWT_SECRET" \
+    --set secrets.settingsEncryptionKey="$SETTINGS_ENCRYPTION_KEY" \
+    --set ocpp.tls.enabled=true \
+    --set ocpp.tls.certSecret="$OCPP_TLS_SECRET" \
+    --set css.enabled=true \
+    --set css.tls.enabled=true \
+    --set css.tls.certSecret="$CSS_TLS_SECRET" \
+    --set monitoring.enabled="$MONITORING_ENABLED" \
+    --set monitoring.grafana.adminPassword="$GRAFANA_ADMIN_PASSWORD" \
+    --set monitoring.loki.enabled="$LOKI_ENABLED" \
+    --set monitoring.alloy.enabled="$ALLOY_ENABLED" \
+    --set ocpi.enabled=true \
+    --set ocpiSim.enabled=true \
+    --set ocpiCpoSim.enabled=true \
+    --set initialAdmin.password="$ADMIN_PASSWORD" \
+    --set api.env.cookieDomain=".${DOMAIN}" \
+    ${ROTATION_ARGS[@]+"${ROTATION_ARGS[@]}"} \
+    "$@"
+}
+
+# Turning the encryption on or off for a running install: pods with and without it would refuse each
+# other during the rollout. So the pods first join the mesh, or stay in it, without any rule. Once
+# all of them run, the second upgrade adds the rules, or takes the pods out.
+if [ "$INSTALLED" = "true" ] && [ "$MESH" != "$MESH_BEFORE" ]; then
+  echo "Step 1 of 2: every pod in the mesh, nothing refused yet..."
+  install_csms --set istio.enabled=true --set istio.mesh=ambient --set networkPolicy.enabled=false \
+    --set istio.peerAuthentication.mode=PERMISSIVE
+  kubectl rollout status deployment -l "$PART_OF" --namespace "$NAMESPACE" --timeout=15m
+  waited=0
+  while [ -n "$(kubectl get pods --namespace "$NAMESPACE" -l "$PART_OF,istio.io/dataplane-mode!=ambient" \
+    --field-selector=status.phase=Running -o name)" ]; do
+    if [ "$waited" -ge 600 ]; then
+      echo "Error: old pods are still running. Every connection still works. Run this script again."
+      exit 1
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+  echo "Step 2 of 2..."
+fi
+install_csms
 echo "EVtivity CSMS ready."
 echo "Admin email: admin@evtivity.local"
 if [ "$INSTALLED" = "true" ]; then
@@ -627,7 +794,55 @@ if [ "$INSTALLED" = "true" ]; then
 else
   echo "Admin password: $ADMIN_PASSWORD (must be changed on first login)"
 fi
+if [ "$DOMAIN" != "$DEFAULT_DOMAIN" ]; then
+  echo "Point these names to the address of the gateway: csms, portal, api, ocpp and ocpi.${DOMAIN}"
+fi
 if [ "$MONITORING_ENABLED" = "true" ]; then echo "Grafana admin password: $GRAFANA_ADMIN_PASSWORD"; fi
+
+# Network policies have no effect on a cluster network that does not enforce them, and Kubernetes
+# says nothing. So a pod that is not ours tries to reach the CSMS page.
+check_network_policies() {
+  local pod="${RELEASE}-network-check" address phase=""
+  kubectl rollout status "deployment/${RELEASE}-csms" --namespace "$NAMESPACE" --timeout=5m > /dev/null 2>&1 || return 0
+  address="$(kubectl get service "${RELEASE}-csms" --namespace "$NAMESPACE" -o 'jsonpath={.spec.clusterIP} {.spec.ports[0].port}')"
+  kubectl delete pod "$pod" --namespace "$NAMESPACE" --ignore-not-found > /dev/null 2>&1
+  kubectl apply -f - > /dev/null <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: $pod
+  namespace: $NAMESPACE
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: RuntimeDefault } }
+  containers:
+    - name: check
+      image: $CHECK_IMAGE
+      command: [sh, -c, "nc -z -w 5 $address"]
+      securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+EOF
+  for _ in $(seq 1 60); do
+    phase="$(kubectl get pod "$pod" --namespace "$NAMESPACE" -o 'jsonpath={.status.phase}' 2>/dev/null || true)"
+    case "$phase" in Succeeded | Failed) break ;; esac
+    sleep 2
+  done
+  kubectl delete pod "$pod" --namespace "$NAMESPACE" --ignore-not-found --wait=false > /dev/null 2>&1
+  case "$phase" in
+    Failed) echo "Network policies: enforced, a pod outside the release was refused." ;;
+    Succeeded)
+      echo "WARNING: the network of this cluster does not enforce network policies: a pod outside the"
+      echo "release reached a service. The policies have NO effect until you use a network plugin that"
+      echo "enforces them, for example Calico or Cilium."
+      ;;
+    *) echo "WARNING: could not check whether the cluster enforces network policies." ;;
+  esac
+}
+if [ "$NETWORK_POLICY" = "true" ]; then
+  # The init container image of the chart, already on the nodes.
+  CHECK_IMAGE="$(grep -oE 'busybox:[0-9.]+@sha256:[0-9a-f]+' "$CHART_DIR/templates/_helpers.tpl")"
+  check_network_policies || echo "WARNING: could not check whether the cluster enforces network policies."
+fi
 
 echo ""
 echo "Run 'kubectl get pods -n $NAMESPACE' to check status."

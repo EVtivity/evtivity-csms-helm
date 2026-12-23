@@ -67,6 +67,64 @@ service label of the logs. Never in a selector, which cannot change on an upgrad
 {{ include "evtivity-csms.componentSelectorLabels" . }}
 app.kubernetes.io/component: {{ .component }}
 app.kubernetes.io/part-of: evtivity-csms
+{{- include "evtivity-csms.meshPodLabel" .context }}
+{{- end }}
+
+{{/*
+"ambient" while the Istio ambient mesh encrypts the traffic between the services, else empty
+(istio.mesh; missing after helm upgrade --reuse-values from an older chart).
+*/}}
+{{- define "evtivity-csms.mesh" -}}
+{{- $istio := .Values.istio | default dict -}}
+{{- $mesh := toString (dig "mesh" "none" $istio) -}}
+{{- if not (has $mesh (list "none" "ambient")) -}}
+{{- fail (printf "istio.mesh %q is not supported. Use none or ambient." $mesh) -}}
+{{- end -}}
+{{- if eq $mesh "ambient" -}}
+{{- if not $istio.enabled -}}
+{{- fail "istio.mesh=ambient needs istio.enabled=true: the encryption between the services works only with Istio as the gateway." -}}
+{{- end -}}
+{{- if not (has (include "evtivity-csms.meshMode" .) (list "STRICT" "PERMISSIVE")) -}}
+{{- fail (printf "istio.peerAuthentication.mode %q is not supported with istio.mesh=ambient. Use STRICT, or PERMISSIVE while you turn the encryption on or off." (include "evtivity-csms.meshMode" .)) -}}
+{{- end -}}
+ambient
+{{- end -}}
+{{- end }}
+
+{{/*
+STRICT: only encrypted connections, and only the callers of evtivity-csms.connections. PERMISSIVE:
+the pods join the mesh, but nothing is refused yet, so old pods still reach new ones.
+*/}}
+{{- define "evtivity-csms.meshMode" -}}
+{{- dig "peerAuthentication" "mode" "STRICT" (.Values.istio | default dict) -}}
+{{- end }}
+
+{{/*
+The label that puts a pod into the ambient mesh, on its own line, or nothing. Never in a selector.
+*/}}
+{{- define "evtivity-csms.meshPodLabel" -}}
+{{- if include "evtivity-csms.mesh" . }}
+istio.io/dataplane-mode: ambient
+{{- end }}
+{{- end }}
+
+{{/*
+Pod labels of a job: the selector labels plus the mesh label.
+*/}}
+{{- define "evtivity-csms.jobPodLabels" -}}
+{{ include "evtivity-csms.componentSelectorLabels" . }}
+{{- include "evtivity-csms.meshPodLabel" .context }}
+{{- end }}
+
+{{/*
+The service account of a pod that has none of its own: the rules of the mesh name a caller by it.
+Nothing without the mesh, so an existing install keeps the account its pods run as.
+Usage: {{- include "evtivity-csms.serviceAccountName" (dict "context" . "component" "api") | nindent 6 }}
+*/}}
+{{- define "evtivity-csms.serviceAccountName" -}}
+{{- if include "evtivity-csms.mesh" .context -}}
+serviceAccountName: {{ include "evtivity-csms.fullname" .context }}-{{ .component }}
+{{- end -}}
 {{- end }}
 
 {{/*
@@ -524,4 +582,130 @@ missing after helm upgrade --reuse-values from an older chart.
 */}}
 {{- define "evtivity-csms.workerMetricsPort" -}}
 {{- (.Values.worker.env | default dict).metricsPort | default "9092" | int -}}
+{{- end }}
+
+{{/*
+The components of this release and whether they run, as YAML. redis-acl-sync and migrate run before
+an upgrade applies its rules, so they always count.
+*/}}
+{{- define "evtivity-csms.activeComponents" -}}
+{{- $v := .Values -}}
+{{- $monitoring := $v.monitoring.enabled -}}
+{{- /* Without a known gateway no rule may name one: an empty caller list would allow everyone. */ -}}
+{{- $gateways := (include "evtivity-csms.gateways" . | fromYaml).gateways -}}
+{{- $on := dict
+  "gateway" (and $v.gatewayAPI.enabled (or $gateways ($v.networkPolicy | default dict).gatewayFrom) | empty | not)
+  "api" $v.api.enabled "ocpp" $v.ocpp.enabled "ocpi" $v.ocpi.enabled "worker" $v.worker.enabled
+  "css" $v.css.enabled "csms" $v.csms.enabled "portal" $v.portal.enabled
+  "ocpi-sim" $v.ocpiSim.enabled "ocpi-cpo-sim" $v.ocpiCpoSim.enabled
+  "prometheus" $monitoring "grafana" $monitoring
+  "loki" (and $monitoring $v.monitoring.loki.enabled) "alloy" (and $monitoring $v.monitoring.alloy.enabled)
+  "postgresql" (eq (include "evtivity-csms.bundled" (dict "context" . "host" $v.dependencies.postgresHost "name" "postgresql")) "true")
+  "redis" (eq (include "evtivity-csms.bundled" (dict "context" . "host" $v.dependencies.redisHost "name" "redis-master")) "true")
+  "migrate" true "redis-acl-sync" true "seed-settings" true
+  "seed-admin" $v.initialAdmin.enabled "seed-demo" $v.seedDemo.enabled
+  "credential-rotation" (eq (toString (dig "enabled" false ($v.credentialRotation | default dict))) "true")
+-}}
+{{- toYaml $on -}}
+{{- end }}
+
+{{/*
+Which pod may call which, the one source of the AuthorizationPolicies (istio.mesh) and the
+NetworkPolicies (networkPolicy.enabled, for Envoy Gateway). YAML: "listeners", one entry per pod that listens, each with
+the component and its "ports": the container port and the callers, or "everyone". A caller is a
+component, or "gateway". A listener without a port here refuses every caller (health ports: only
+the kubelet reads them, which neither kind of rule stops). Disabled components do not appear.
+*/}}
+{{- define "evtivity-csms.connections" -}}
+{{- $v := .Values -}}
+{{- $on := include "evtivity-csms.activeComponents" . | fromYaml -}}
+{{- /* The OCPP pods read the conformance test responder that a worker run starts. */ -}}
+{{- $ocsp := (($v.worker.env | default dict).octtOcspResponderUrl | default "") -}}
+{{- $ocspPort := 0 -}}
+{{- if $ocsp -}}
+{{- $url := urlParse $ocsp -}}
+{{- $ocspPort = ternary 443 80 (eq $url.scheme "https") -}}
+{{- with regexFind ":[0-9]+$" $url.host -}}{{- $ocspPort = trimPrefix ":" . | int -}}{{- end -}}
+{{- end -}}
+{{- $services := list "api" "ocpp" "ocpi" "worker" "css" -}}
+{{- $all := list
+  (dict "component" "api" "ports" (list
+    (dict "port" $v.api.port "callers" (list "gateway" "portal" "worker"))
+    (dict "port" 9091 "callers" (list "prometheus"))))
+  (dict "component" "ocpp" "ports" (list
+    (dict "port" $v.ocpp.port "callers" (list "gateway" "css" "worker"))
+    (dict "port" $v.ocpp.tls.port "everyone" true "skip" (not $v.ocpp.tls.enabled))))
+  (dict "component" "ocpi" "ports" (list
+    (dict "port" $v.ocpi.port "callers" (list "gateway" "ocpi-sim" "ocpi-cpo-sim"))))
+  (dict "component" "worker" "ports" (list
+    (dict "port" (include "evtivity-csms.workerMetricsPort" .) "callers" (list "prometheus"))
+    (dict "port" $ocspPort "callers" (list "ocpp") "skip" (eq $ocspPort 0))))
+  (dict "component" "css" "ports" list)
+  (dict "component" "csms" "ports" (list (dict "port" $v.csms.port "callers" (list "gateway"))))
+  (dict "component" "portal" "ports" (list (dict "port" $v.portal.port "callers" (list "gateway"))))
+  (dict "component" "ocpi-sim" "ports" (list (dict "port" $v.ocpiSim.port "callers" (list "ocpi"))))
+  (dict "component" "ocpi-cpo-sim" "ports" (list (dict "port" $v.ocpiCpoSim.port "callers" (list "ocpi"))))
+  (dict "component" "prometheus" "ports" (list (dict "port" 9090 "callers" (list "grafana"))))
+  (dict "component" "grafana" "ports" list)
+  (dict "component" "loki" "ports" (list (dict "port" 3100 "callers" (list "grafana" "alloy"))))
+  (dict "component" "alloy" "ports" list)
+  (dict "component" "postgresql" "ports" (list
+    (dict "port" 5432 "callers" (concat $services (list "migrate" "seed-settings" "seed-admin" "seed-demo" "credential-rotation")))))
+  (dict "component" "redis" "ports" (list
+    (dict "port" 6379 "callers" (concat $services (list "redis-acl-sync" "credential-rotation")))))
+-}}
+{{- $listeners := list -}}
+{{- range $all -}}
+{{- if get $on .component -}}
+{{- $ports := list -}}
+{{- range .ports -}}
+{{- $callers := list -}}
+{{- range (.callers | default list) }}{{ if get $on . }}{{ $callers = append $callers . }}{{ end }}{{ end -}}
+{{- if and (not .skip) (or .everyone $callers) -}}
+{{- $ports = append $ports (dict "port" (int .port) "everyone" (.everyone | default false) "callers" $callers) -}}
+{{- end -}}
+{{- end -}}
+{{- $listeners = append $listeners (dict "component" .component "ports" $ports) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml (dict "listeners" $listeners) -}}
+{{- end }}
+
+{{/*
+"true" when a dependencies host is the Service of the PostgreSQL or Redis that scripts/install.sh
+installs beside this release: <release>-postgresql, <release>-redis-master.
+*/}}
+{{- define "evtivity-csms.bundled" -}}
+{{- eq (toString .host | splitList "." | first) (printf "%s-%s" .context.Release.Name .name) -}}
+{{- end }}
+
+{{/*
+Labels that select the pods of a listener: ours, or those of the bundled PostgreSQL and Redis.
+*/}}
+{{- define "evtivity-csms.listenerSelectorLabels" -}}
+{{- if has .component (list "postgresql" "redis") -}}
+app.kubernetes.io/name: {{ .component }}
+app.kubernetes.io/instance: {{ .context.Release.Name }}-{{ .component }}
+{{- else -}}
+{{ include "evtivity-csms.componentSelectorLabels" . }}
+{{- end -}}
+{{- end }}
+
+{{/*
+The gateways in front of the services, as YAML "gateways" with name and namespace: the one of this
+chart, else those of gatewayAPI.parentRefs, and every one a route names itself.
+*/}}
+{{- define "evtivity-csms.gateways" -}}
+{{- $refs := list -}}
+{{- if .Values.gatewayAPI.gateway.create -}}
+{{- $refs = append $refs (dict "name" (include "evtivity-csms.fullname" .)) -}}
+{{- else -}}
+{{- $refs = concat $refs (.Values.gatewayAPI.parentRefs | default list) -}}
+{{- end -}}
+{{- range .Values.gatewayAPI.routes }}{{ $refs = concat $refs (.parentRefs | default list) }}{{ end -}}
+{{- $gateways := list -}}
+{{- range $refs -}}
+{{- $gateways = append $gateways (dict "name" .name "namespace" (.namespace | default $.Release.Namespace)) -}}
+{{- end -}}
+{{- toYaml (dict "gateways" ($gateways | uniq)) -}}
 {{- end }}

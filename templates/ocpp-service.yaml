@@ -16,6 +16,13 @@ spec:
       targetPort: health
       protocol: TCP
       name: health
+    {{- if .Values.ocpp.tls.enabled }}
+    # OCPP_TLS_SERVER_URL: the stations of the simulator connect inside the cluster.
+    - port: {{ .Values.ocpp.tls.port }}
+      targetPort: wss
+      protocol: TCP
+      name: wss
+    {{- end }}
   selector:
     {{- include "evtivity-csms.componentSelectorLabels" (dict "context" . "component" "ocpp") | nindent 4 }}
 {{- if .Values.ocpp.tls.enabled }}

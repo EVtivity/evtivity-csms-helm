@@ -70,6 +70,30 @@ Initial admin user: {{ .Values.initialAdmin.email }}
 You will be required to change your password on first login.
 {{- end }}
 
+{{- $bundled := include "evtivity-csms.activeComponents" . | fromYaml }}
+{{- if include "evtivity-csms.mesh" . }}
+{{- if eq (include "evtivity-csms.meshMode" .) "STRICT" }}
+
+Traffic between the services: encrypted, and each service accepts only the callers it needs.
+{{- else }}
+
+Traffic between the services: NOT protected yet. The pods join the mesh, but unencrypted
+connections and unknown callers are still accepted. Once every pod is ready, upgrade with
+istio.peerAuthentication.mode=STRICT (to turn it on) or istio.mesh=none (to turn it off).
+{{- end }}
+{{- if not (and $bundled.postgresql $bundled.redis) }}
+An external PostgreSQL or Redis is not covered: use TLS for its connections.
+{{- end }}
+{{- else if (.Values.networkPolicy | default dict).enabled }}
+
+Traffic between the services: not encrypted. Network policies let each service accept only the
+callers it needs, if the network of your cluster enforces them.
+{{- else }}
+
+Traffic between the services: not encrypted and not restricted (README, "Traffic Between the
+Services").
+{{- end }}
+
 {{- $rotation := include "evtivity-csms.credentialRotation" . | fromYaml }}
 {{- if $rotation.enabled }}
 

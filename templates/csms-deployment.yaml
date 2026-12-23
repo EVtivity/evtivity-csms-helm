@@ -19,6 +19,9 @@ spec:
       labels:
         {{- include "evtivity-csms.podLabels" (dict "context" . "component" "csms") | nindent 8 }}
     spec:
+      {{- with (include "evtivity-csms.serviceAccountName" (dict "context" . "component" "csms")) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       automountServiceAccountToken: false
       securityContext:
         {{- include "evtivity-csms.podSecurityContext" (dict "uid" 101) | nindent 8 }}

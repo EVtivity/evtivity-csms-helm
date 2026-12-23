@@ -23,6 +23,8 @@ kubectl delete secret "${RELEASE}-credentials" -n "$NAMESPACE" --ignore-not-foun
 
 echo ""
 echo "Uninstalled all releases from $NAMESPACE."
+echo "Istio or Envoy Gateway stays, because other applications may use it. To remove an Istio that install.sh installed:"
+echo "  for name in ztunnel istio-cni istiod istio-base; do helm uninstall \$name --namespace istio-system; done"
 
 read -rp "Delete persistent volume claims (all data will be lost)? (y/n) " delete_pvcs
 

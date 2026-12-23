@@ -1,11 +1,32 @@
-{{- if .Values.istio.enabled }}
+{{- /*
+One per pod that listens, so other workloads of the namespace keep their own rules. Not one for the
+release: of two that select a pod Istio uses the oldest, and the OCPP pods need their own.
+*/}}
+{{- if include "evtivity-csms.mesh" . }}
+{{- $mode := include "evtivity-csms.meshMode" . }}
+{{- range (include "evtivity-csms.connections" . | fromYaml).listeners }}
+---
 apiVersion: security.istio.io/v1
 kind: PeerAuthentication
 metadata:
-  name: {{ include "evtivity-csms.fullname" . }}
+  name: {{ include "evtivity-csms.fullname" $ }}-{{ .component }}
   labels:
-    {{- include "evtivity-csms.labels" . | nindent 4 }}
+    {{- include "evtivity-csms.componentLabels" (dict "context" $ "component" .component) | nindent 4 }}
 spec:
+  selector:
+    matchLabels:
+      {{- include "evtivity-csms.listenerSelectorLabels" (dict "context" $ "component" .component) | nindent 6 }}
   mtls:
-    mode: {{ .Values.istio.peerAuthentication.mode }}
+    mode: {{ $mode }}
+  {{- if eq $mode "STRICT" }}
+  {{- range .ports }}
+  {{- if .everyone }}
+  # Stations and Local Controllers connect from outside the mesh with their own TLS.
+  portLevelMtls:
+    {{ int .port }}:
+      mode: PERMISSIVE
+  {{- end }}
+  {{- end }}
+  {{- end }}
+{{- end }}
 {{- end }}

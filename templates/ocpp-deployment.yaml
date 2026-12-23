@@ -17,15 +17,15 @@ spec:
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
-        {{- if and $.Values.istio.enabled $.Values.ocpp.tls.enabled }}
-        traffic.istio.io/excludeInboundPorts: "{{ $.Values.ocpp.tls.port }}"
-        {{- end }}
         {{- with .Values.ocpp.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
       labels:
         {{- include "evtivity-csms.podLabels" (dict "context" . "component" "ocpp") | nindent 8 }}
     spec:
+      {{- with (include "evtivity-csms.serviceAccountName" (dict "context" . "component" "ocpp")) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       automountServiceAccountToken: false
       securityContext:
         {{- include "evtivity-csms.podSecurityContext" (dict "uid" 1000) | nindent 8 }}

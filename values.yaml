@@ -472,13 +472,31 @@ gatewayAPI:
         - path: /
           service: ocpi
 
-# --- Istio Service Mesh ---
-# Creates PeerAuthentication and AuthorizationPolicy resources.
-# Only used when Istio is the gateway implementation.
+# --- Istio ---
 istio:
+  # true: Istio is the gateway implementation.
   enabled: false
+  # ambient: encrypts the traffic between the services, the bundled PostgreSQL and Redis included,
+  # and lets each service accept only the callers it needs. Needs istio.enabled and an Istio with
+  # its ambient parts (CNI plugin, ztunnel). none: neither encrypted nor restricted.
+  mesh: none
   peerAuthentication:
-    mode: STRICT    # STRICT, PERMISSIVE, or DISABLE
+    # Used only with mesh ambient. STRICT refuses unencrypted connections and unknown callers.
+    # PERMISSIVE refuses nothing: the step between, when you turn the mesh on or off for a running
+    # install (README, "Turn It On or Off").
+    mode: STRICT
+
+# --- Network policies ---
+# For installs without Istio: each service accepts only the callers it needs. The cluster network
+# must enforce NetworkPolicies, else they have no effect. They do not encrypt.
+networkPolicy:
+  enabled: false
+  # Where the gateway connects from, as a list of NetworkPolicy peers. Empty: the proxy pods of
+  # Envoy Gateway in the namespace envoy-gateway-system. Set it for another gateway, for example:
+  #   - namespaceSelector:
+  #       matchLabels:
+  #         kubernetes.io/metadata.name: ingress-nginx
+  gatewayFrom: []
 
 # --- Secrets ---
 # By default the chart creates a Secret from the values below.

@@ -1,0 +1,286 @@
+// Renders the chart with helm template and checks who may call whom: the AuthorizationPolicies of
+// istio.mesh=ambient and the NetworkPolicies of networkPolicy.enabled, both from the helper
+// evtivity-csms.connections.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { parseAllDocuments } from 'yaml';
+
+const chart = new URL('..', import.meta.url).pathname;
+const key = 'placeholderplaceholderplaceholder12';
+const SECRETS = {
+  'secrets.databaseUrl': 'postgres://u:p@db:5432/evtivity',
+  'secrets.jwtSecret': key,
+  'secrets.settingsEncryptionKey': key,
+  'initialAdmin.password': 'PlaceholderPassw0rd!',
+  ...Object.fromEntries(['api', 'ocpp', 'ocpi', 'worker', 'css'].map((s) => [`secrets.redisUrls.${s}`, `redis://${s}:p@r:6379`])),
+};
+const BUNDLED = { 'dependencies.postgresHost': 't-postgresql', 'dependencies.redisHost': 't-redis-master' };
+const EVERYTHING = {
+  ...BUNDLED,
+  'css.enabled': true,
+  'ocpi.enabled': true,
+  'ocpiSim.enabled': true,
+  'ocpiCpoSim.enabled': true,
+  'monitoring.enabled': true,
+  'monitoring.loki.enabled': true,
+  'monitoring.alloy.enabled': true,
+  'monitoring.grafana.adminPassword': 'PlaceholderGrafana1',
+  'ocpp.tls.enabled': true,
+  'ocpp.tls.certSecret': 't-ocpp-tls',
+  'css.tls.enabled': true,
+  'css.tls.certSecret': 't-css-tls',
+  'credentialRotation.enabled': true,
+  'credentialRotation.database.admin.passwordSecret.name': 'pg',
+  'credentialRotation.redis.admin.passwordSecret.name': 'redis',
+  'worker.env.octtOcspResponderUrl': 'http://t-worker:7110/ocsp',
+  'seedDemo.enabled': true,
+  'seedDemo.confirmed': true,
+  'payments.allowSimulatedProvider': true,
+};
+const MESH = { 'istio.enabled': true, 'istio.mesh': 'ambient' };
+const POLICIES = { 'networkPolicy.enabled': true };
+const GATEWAY = 'gateway';
+
+function template(values, dir = chart) {
+  const args = ['template', 't', dir, '--namespace', 'ns'];
+  for (const [k, v] of Object.entries({ fullnameOverride: 't', ...SECRETS, ...values })) args.push('--set', `${k}=${v}`);
+  return spawnSync('helm', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+}
+function render(values) {
+  const run = template(values);
+  assert.equal(run.status, 0, run.stderr);
+  return parseAllDocuments(run.stdout).map((d) => d.toJS()).filter((d) => d != null);
+}
+const refused = (values, message) => {
+  const run = template(values);
+  assert.notEqual(run.status, 0, JSON.stringify(values));
+  assert.match(run.stderr, message);
+};
+const ofKind = (docs, kind) => docs.filter((d) => d.kind === kind);
+/** The component a label selector picks: ours by name, the bundled databases by their release. */
+function component(labels) {
+  assert.deepEqual(Object.keys(labels).sort(), ['app.kubernetes.io/instance', 'app.kubernetes.io/name']);
+  const name = labels['app.kubernetes.io/name'];
+  const instance = labels['app.kubernetes.io/instance'];
+  if (name === 'postgresql' || name === 'redis') {
+    assert.equal(instance, `t-${name}`);
+    return name;
+  }
+  assert.equal(instance, 't');
+  return name.replace(/^evtivity-csms-/, '');
+}
+const row = (listener, port, callers) => `${listener}:${port} < ${callers == null ? 'everyone' : [...callers].sort().join(' ')}`;
+
+/** "listener:port < callers" of every rule, and "listener" of a policy that admits nobody. */
+function meshRows(docs) {
+  return ofKind(docs, 'AuthorizationPolicy').flatMap(({ spec }) => {
+    const listener = component(spec.selector.matchLabels);
+    assert.equal(spec.action, 'ALLOW');
+    if (spec.rules == null) return [listener];
+    return spec.rules.map(({ from, to }) => {
+      const callers = from?.[0].source.principals.map((p) => {
+        const [, account] = /^cluster\.local\/ns\/ns\/sa\/t-(.+)$/.exec(p);
+        return account === 'istio' ? GATEWAY : account;
+      });
+      if (from != null) assert.ok(callers.length > 0);
+      return row(listener, to[0].operation.ports.join(), callers);
+    });
+  }).sort();
+}
+function policyRows(docs) {
+  return ofKind(docs, 'NetworkPolicy').flatMap(({ spec }) => {
+    const listener = component(spec.podSelector.matchLabels);
+    assert.deepEqual(spec.policyTypes, ['Ingress']);
+    if (spec.ingress == null) return [listener];
+    return spec.ingress.map(({ from, ports }) => {
+      // An empty list of peers would admit everyone.
+      assert.notStrictEqual(from, null);
+      const callers = from?.map((peer) => (peer.namespaceSelector ? GATEWAY : component(peer.podSelector.matchLabels)));
+      return row(listener, ports.map((p) => p.port).join(), callers);
+    });
+  }).sort();
+}
+
+const DATABASE_USERS = ['api', 'ocpp', 'ocpi', 'worker', 'css', 'credential-rotation'];
+const TABLE = [
+  row('api', 7102, [GATEWAY, 'portal', 'worker']),
+  row('api', 9091, ['prometheus']),
+  row('ocpp', 7103, [GATEWAY, 'css', 'worker']),
+  row('ocpp', 8443, null),
+  row('ocpi', 7104, [GATEWAY, 'ocpi-sim', 'ocpi-cpo-sim']),
+  row('ocpi-sim', 7105, ['ocpi']),
+  row('ocpi-cpo-sim', 7106, ['ocpi']),
+  row('worker', 9092, ['prometheus']),
+  row('worker', 7110, ['ocpp']),
+  row('csms', 7100, [GATEWAY]),
+  row('portal', 7101, [GATEWAY]),
+  row('prometheus', 9090, ['grafana']),
+  row('loki', 3100, ['grafana', 'alloy']),
+  row('postgresql', 5432, [...DATABASE_USERS, 'migrate', 'seed-settings', 'seed-admin', 'seed-demo']),
+  row('redis', 6379, [...DATABASE_USERS, 'redis-acl-sync']),
+  'css',
+  'grafana',
+  'alloy',
+].sort();
+
+test('both kinds of rules hold the connections the services need', () => {
+  assert.deepEqual(meshRows(render({ ...EVERYTHING, ...MESH })), TABLE);
+  assert.deepEqual(policyRows(render({ ...EVERYTHING, ...POLICIES })), TABLE);
+});
+
+test('both kinds of rules follow the values, with no rule for a service that is off', () => {
+  const variants = [
+    {},
+    BUNDLED,
+    { ...BUNDLED, 'api.port': 8102, 'ocpp.port': 8103 },
+    { ...EVERYTHING, 'monitoring.loki.enabled': false, 'monitoring.alloy.enabled': false },
+    { ...EVERYTHING, 'ocpi.enabled': false, 'css.enabled': false, 'ocpp.tls.enabled': false },
+    { 'gatewayAPI.enabled': false },
+  ];
+  for (const values of variants) {
+    assert.deepEqual(meshRows(render({ ...values, ...MESH })), policyRows(render({ ...values, ...POLICIES })));
+  }
+  const rows = meshRows(render({ ...MESH }));
+  assert.deepEqual(rows, ['api:7102 < gateway portal worker', 'csms:7100 < gateway', 'ocpp:7103 < gateway worker', 'portal:7101 < gateway', 'worker']);
+  // Without a gateway its rows go: an empty list of callers would admit everyone.
+  assert.deepEqual(meshRows(render({ ...MESH, 'gatewayAPI.enabled': false })), ['api:7102 < portal worker', 'csms', 'ocpp:7103 < worker', 'portal', 'worker']);
+  assert.ok(meshRows(render({ ...BUNDLED, ...MESH, 'api.port': 8102 })).includes('api:8102 < gateway portal worker'));
+  // An external database has no pod to protect.
+  assert.ok(!meshRows(render({ ...EVERYTHING, ...MESH, 'dependencies.postgresHost': 'db.example.com' })).some((r) => r.startsWith('postgresql')));
+});
+
+test('every container port has a rule, or only the kubelet and port-forward use it', () => {
+  const docs = render({ ...EVERYTHING, ...MESH });
+  const ruled = new Set(meshRows(docs).map((r) => r.split(' ')[0]));
+  const open = [];
+  for (const d of ofKind(docs, 'Deployment')) {
+    const name = d.metadata.name.replace(/^t-/, '');
+    for (const kind of ['AuthorizationPolicy', 'PeerAuthentication']) {
+      assert.ok(ofKind(docs, kind).some((p) => p.metadata.name === d.metadata.name), `${kind} of ${name}`);
+    }
+    for (const c of d.spec.template.spec.containers) {
+      for (const p of c.ports ?? []) if (!ruled.has(`${name}:${p.containerPort}`)) open.push(`${name}:${p.containerPort}`);
+    }
+  }
+  assert.deepEqual(open.sort(), ['alloy:12345', 'css:8082', 'grafana:3000', 'ocpp:8081']);
+});
+
+/** Every pod template with its owner: Deployments, jobs and the rotation CronJob. */
+const pods = (docs) =>
+  docs
+    .map((d) => [d, d.kind === 'CronJob' ? d.spec.jobTemplate.spec.template : ['Deployment', 'Job'].includes(d.kind) ? d.spec.template : null])
+    .filter(([, t]) => t != null);
+
+test('every pod joins the mesh with an account of its own, and no selector changes', () => {
+  const docs = render({ ...EVERYTHING, ...MESH });
+  const accounts = new Map(ofKind(docs, 'ServiceAccount').map((d) => [d.metadata.name, d]));
+  const all = pods(docs);
+  assert.equal(all.length, 20);
+  for (const [d, template] of all) {
+    assert.equal(template.metadata.labels['istio.io/dataplane-mode'], 'ambient', d.metadata.name);
+    assert.equal(template.spec.serviceAccountName, d.metadata.name);
+    const account = accounts.get(d.metadata.name);
+    assert.equal(account.automountServiceAccountToken, false);
+    // A hook before the release exists needs an account that is created before it.
+    if (d.metadata.annotations?.['helm.sh/hook']?.startsWith('pre-')) {
+      assert.equal(account.metadata.annotations['helm.sh/hook'], d.metadata.annotations['helm.sh/hook']);
+      assert.ok(Number(account.metadata.annotations['helm.sh/hook-weight']) < Number(d.metadata.annotations['helm.sh/hook-weight']));
+    } else {
+      assert.equal(account.metadata.annotations, undefined);
+    }
+  }
+  const withToken = all.filter(([, t]) => t.spec.automountServiceAccountToken).map(([d]) => d.metadata.name);
+  assert.deepEqual(withToken.sort(), ['t-alloy', 't-credential-rotation', 't-credentials-init', 't-redis-acl-sync']);
+  for (const d of ofKind(docs, 'Deployment')) component(d.spec.selector.matchLabels);
+  for (const d of ofKind(docs, 'Service')) component(d.spec.selector);
+});
+
+test('station TLS from outside passes: only port 8443 of the OCPP pods accepts it', () => {
+  const peers = ofKind(render({ ...EVERYTHING, ...MESH }), 'PeerAuthentication');
+  for (const { spec } of peers) {
+    assert.equal(spec.mtls.mode, 'STRICT');
+    const ports = component(spec.selector.matchLabels) === 'ocpp' ? { 8443: { mode: 'PERMISSIVE' } } : undefined;
+    assert.deepEqual(spec.portLevelMtls, ports);
+  }
+});
+
+test('PERMISSIVE puts the pods into the mesh and refuses nothing', () => {
+  const docs = render({ ...EVERYTHING, ...MESH, 'istio.peerAuthentication.mode': 'PERMISSIVE' });
+  assert.equal(ofKind(docs, 'AuthorizationPolicy').length, 0);
+  for (const { spec } of ofKind(docs, 'PeerAuthentication')) assert.deepEqual(spec.mtls, { mode: 'PERMISSIVE' });
+  for (const [, template] of pods(docs)) assert.equal(template.metadata.labels['istio.io/dataplane-mode'], 'ambient');
+});
+
+test('neither option changes anything while it is off', () => {
+  const kinds = ['AuthorizationPolicy', 'PeerAuthentication', 'NetworkPolicy'];
+  for (const values of [EVERYTHING, { ...EVERYTHING, 'istio.enabled': true }, { ...EVERYTHING, 'istio.enabled': true, 'istio.mesh': 'none' }]) {
+    const docs = render(values);
+    assert.ok(!docs.some((d) => kinds.includes(d.kind)));
+    assert.deepEqual(ofKind(docs, 'ServiceAccount').map((d) => d.metadata.name).sort(), ['t-alloy', 't-credential-rotation', 't-credentials-init', 't-redis-acl-sync']);
+    for (const [d, template] of pods(docs)) {
+      assert.ok(!('istio.io/dataplane-mode' in template.metadata.labels));
+      assert.ok(template.spec.serviceAccountName == null || template.spec.automountServiceAccountToken, d.metadata.name);
+    }
+  }
+  // Network policies add policies and touch no pod, so turning them on restarts nothing.
+  const without = render(EVERYTHING);
+  assert.deepEqual(render({ ...EVERYTHING, ...POLICIES }).filter((d) => d.kind !== 'NetworkPolicy'), without);
+});
+
+test('names the gateway that Envoy Gateway or the user runs', () => {
+  const gatewayPeers = (values) =>
+    ofKind(render({ ...POLICIES, ...values }), 'NetworkPolicy').find((d) => d.metadata.name === 't-csms').spec.ingress[0].from;
+  const envoy = (name, namespace) => ({
+    namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'envoy-gateway-system' } },
+    podSelector: { matchLabels: { 'gateway.envoyproxy.io/owning-gateway-name': name, 'gateway.envoyproxy.io/owning-gateway-namespace': namespace } },
+  });
+  assert.deepEqual(gatewayPeers({}), [envoy('t', 'ns')]);
+  const own = { 'gatewayAPI.gateway.create': false, 'gatewayAPI.parentRefs[0].name': 'shared', 'gatewayAPI.parentRefs[0].namespace': 'infra', 'api.env.trustProxy': '10.0.0.0/8' };
+  assert.deepEqual(gatewayPeers(own), [envoy('shared', 'infra')]);
+  assert.deepEqual(gatewayPeers({ 'networkPolicy.gatewayFrom[0].ipBlock.cidr': '10.1.0.0/16' }), [{ ipBlock: { cidr: '10.1.0.0/16' } }]);
+  const principals = ofKind(render({ ...MESH, ...own }), 'AuthorizationPolicy').find((d) => d.metadata.name === 't-csms').spec.rules[0].from[0].source.principals;
+  assert.deepEqual(principals, ['cluster.local/ns/infra/sa/shared-istio']);
+});
+
+test('refuses values that would protect nothing', () => {
+  refused({ 'istio.enabled': true, 'istio.mesh': 'sidecar' }, /istio\.mesh "sidecar" is not supported/);
+  refused({ 'istio.mesh': 'sidecar' }, /istio\.mesh "sidecar" is not supported/);
+  refused({ 'istio.mesh': 'ambient' }, /needs istio\.enabled=true/);
+  refused({ ...MESH, 'istio.peerAuthentication.mode': 'DISABLE' }, /mode "DISABLE" is not supported/);
+  refused({ ...POLICIES, 'istio.enabled': true }, /With Istio set istio\.mesh=ambient/);
+  refused({ ...POLICIES, ...MESH }, /With Istio set istio\.mesh=ambient/);
+});
+
+test('the simulator reaches the station TLS port through the Service it names', () => {
+  const docs = render(EVERYTHING);
+  const url = new URL(ofKind(docs, 'ConfigMap').find((d) => d.metadata.name === 't-config').data.OCPP_TLS_SERVER_URL);
+  const service = ofKind(docs, 'Service').find((d) => d.metadata.name === url.hostname);
+  assert.ok(service.spec.ports.some((p) => String(p.port) === url.port));
+  assert.ok(!ofKind(render({}), 'Service').some((d) => d.spec.ports.some((p) => p.port === 8443)));
+});
+
+// helm template drops NOTES.txt, so a copy of the chart renders its text into a ConfigMap.
+test('the install notes say whether the traffic is protected', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'notes-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const name of ['Chart.yaml', 'values.yaml', 'templates', 'files', 'redis', 'dashboards', 'alerting']) {
+    cpSync(join(chart, name), join(dir, name), { recursive: true });
+  }
+  const text = readFileSync(join(chart, 'templates/NOTES.txt'), 'utf8');
+  writeFileSync(join(dir, 'templates/zz-notes.yaml'), `{{- define "zz.notes" }}${text}{{ end -}}\nkind: Notes\ntext: {{ include "zz.notes" . | quote }}\n`);
+  const notes = (values) => {
+    const run = template(values, dir);
+    assert.equal(run.status, 0, run.stderr);
+    return parseAllDocuments(run.stdout).map((d) => d.toJS()).find((d) => d?.kind === 'Notes').text;
+  };
+  assert.match(notes({}), /not encrypted and not restricted/);
+  assert.match(notes(POLICIES), /not encrypted\. Network policies let/);
+  assert.match(notes({ ...MESH, 'istio.peerAuthentication.mode': 'PERMISSIVE' }), /NOT protected yet/);
+  assert.match(notes({ ...MESH, ...BUNDLED }), /encrypted, and each service accepts only/);
+  assert.doesNotMatch(notes({ ...MESH, ...BUNDLED }), /external PostgreSQL/);
+  assert.match(notes(MESH), /external PostgreSQL or Redis is not covered: use TLS/);
+});

@@ -21,6 +21,9 @@ spec:
       labels:
         {{- include "evtivity-csms.podLabels" (dict "context" . "component" "loki") | nindent 8 }}
     spec:
+      {{- with (include "evtivity-csms.serviceAccountName" (dict "context" . "component" "loki")) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       automountServiceAccountToken: false
       securityContext:
         {{- include "evtivity-csms.podSecurityContext" (dict "uid" 10001) | nindent 8 }}

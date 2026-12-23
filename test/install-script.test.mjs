@@ -13,6 +13,13 @@ const CHANGES = /install|apply|create/;
 const dirs = [];
 after(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
+// The questions with an answer of their own test are answered here; undefined asks them.
+const ANSWERED = { DOMAIN: 'evtivity.local', ENCRYPT_TRAFFIC: 'false', NETWORK_POLICY: 'false' };
+const ASKED = { DOMAIN: undefined, ENCRYPT_TRAFFIC: undefined, NETWORK_POLICY: undefined };
+// What the cluster answers when the encryption is on, and when Istio is there with all its parts.
+const MESH_ON = { STUB_INSTALLED: '1', STUB_HISTORY: 'deployed', STUB_MESH: 'ambient ambient' };
+const AMBIENT_ISTIO = { STUB_ISTIOD: 'deployment/istiod', STUB_AMBIENT_ENV: 'true', STUB_CNI: 'x', STUB_ZTUNNEL: 'x' };
+
 function install(answers, env = {}, failOn = 'nothing') {
   const dir = mkdtempSync(join(tmpdir(), 'install-'));
   dirs.push(dir);
@@ -29,6 +36,18 @@ case "${name} $*" in
   "kubectl get secret evtivity-ocpp-tls evtivity-css-tls"*) [ -n "$STUB_INSTALLED" ] || exit 1 ;;
   "kubectl get secret evtivity-secrets"*|"kubectl get secret evtivity-postgresql"*|"kubectl get secret evtivity-grafana"*)
     [ -z "$STUB_INSTALLED" ] || printf '%s-of-the-first-run-0123456789ab' "$(echo "$*" | sed 's/.*data.\\([A-Za-z_-]*\\).*/\\1/')" | base64 ;;
+  "kubectl get deployment --namespace evtivity"*dataplane-mode*) echo "$STUB_MESH" ;;
+  "kubectl get deployment -l app=istiod"*PILOT_ENABLE_AMBIENT*) echo "$STUB_AMBIENT_ENV" ;;
+  "kubectl get deployment -l app=istiod"*) echo "$STUB_ISTIOD" ;;
+  "kubectl get pods -A -l k8s-app=istio-cni-node"*) echo "$STUB_CNI" ;;
+  "kubectl get pods -A -l app=ztunnel"*) echo "$STUB_ZTUNNEL" ;;
+  "kubectl get nodes"*) echo "$STUB_NODE" ;;
+  "kubectl get networkpolicy"*) echo "$STUB_POLICIES" ;;
+  "kubectl get configmap evtivity-config"*) printf '%s' "$STUB_COOKIE_DOMAIN" ;;
+  "kubectl get pod evtivity-network-check"*) printf '%s' "$STUB_CHECK" ;;
+  "helm repo add"*) env | grep '^HELM_REPOSITORY' >> "${calls}" ;;
+  "helm upgrade --install evtivity /"*)
+    for arg in "$@"; do case "$arg" in */hosts.yaml) cat "$arg" >> "${calls}" ;; esac; done ;;
   "helm status"*) [ -n "$STUB_INSTALLED" ] || exit 1 ;;
   "helm history"*)
     [ -n "$STUB_HISTORY" ] || exit 1
@@ -43,10 +62,11 @@ esac
   const run = spawnSync('bash', [script], {
     input: answers.join('\n') + '\n',
     encoding: 'utf8',
-    env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir, STUB_CONTEXT: 'other', ...env },
+    env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir, STUB_CONTEXT: 'other', ...ANSWERED, ...env },
   });
   const log = readFileSync(calls, 'utf8');
-  return { ...run, calls: log, release: log.split('\n').find((l) => l.includes('--set fullnameOverride')) };
+  const releases = log.split('\n').filter((l) => l.includes('--set fullnameOverride'));
+  return { ...run, calls: log, releases, release: releases[0] };
 }
 
 test('uses the bundled servers with the default answers', () => {
@@ -161,4 +181,147 @@ test('keeps the OCPP certificate on a second run unless other names are asked fo
   assert.match(again.release, /ocpp\.tls\.certSecret=evtivity-ocpp-tls /);
   const env = { STUB_INSTALLED: '1', OCPP_TLS_HOSTS: 'ocpp.example.com' };
   assert.match(install(['', '', '', '', ''], env).calls, made);
+});
+
+const ISTIO_PARTS = [/install istio-base base /, /install istiod istiod /, /install istio-cni cni /, /install ztunnel ztunnel /];
+
+test('encrypts nothing with the default answers', () => {
+  const run = install(['', '', '', '', '', '', ''], ASKED);
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.release, /istio\.enabled=true .*istio\.mesh=none .*networkPolicy\.enabled=false /);
+  assert.doesNotMatch(run.calls, /istio-cni cni|ztunnel ztunnel|profile=ambient|primary\.(pod|network)|networkPolicy\.enabled=true/);
+  assert.match(run.calls, /install istiod istiod .*--version 1\.32\.2 /);
+});
+
+test('installs the ambient parts and puts the databases into the mesh', () => {
+  const run = install(['1', 'y', '', '', '', '', ''], { ...ASKED, STUB_NODE: 'n1 kind://x v1.35.1 containerd://2 {}' });
+  assert.equal(run.status, 0, run.stderr);
+  const lines = run.calls.split('\n').filter((l) => ISTIO_PARTS.some((part) => part.test(l)));
+  assert.equal(lines.length, 4);
+  for (const line of lines) {
+    assert.match(line, /--version 1\.32\.2 .*--set profile=ambient/);
+    assert.doesNotMatch(line, /global\.platform/);
+  }
+  assert.match(run.calls, /evtivity-postgresql .*primary\.podLabels\.istio\\\.io\/dataplane-mode=ambient .*primary\.networkPolicy\.enabled=false/);
+  assert.match(run.calls, /evtivity-redis .*master\.podLabels\.istio\\\.io\/dataplane-mode=ambient .*networkPolicy\.enabled=false/);
+  // A first install needs no step between.
+  assert.equal(run.releases.length, 1);
+  assert.match(run.release, /istio\.mesh=ambient /);
+  assert.doesNotMatch(run.release, /PERMISSIVE/);
+});
+
+test('sets the platform that the Istio documentation names', () => {
+  const nodes = {
+    minikube: 'minikube  v1.35.1 docker://28.4.0 {"minikube.k8s.io/name":"minikube"}',
+    gke: 'gke-a gce://p/z/gke-a v1.35.1-gke.1 containerd://2.0 {"cloud.google.com/gke-nodepool":"p"}',
+    k3s: 'node k3s://node v1.35.1+k3s1 containerd://2.0 {}',
+    k3d: 'k3d-a-server-0 k3s://k3d-a v1.35.1+k3s1 containerd://2.0 {}',
+    microk8s: 'node  v1.35.1 containerd://2.0 {"microk8s.io/cluster":"true"}',
+  };
+  for (const [platform, node] of Object.entries(nodes)) {
+    const run = install(['', '', '', '', ''], { ENCRYPT_TRAFFIC: 'true', STUB_NODE: node });
+    assert.match(run.calls, new RegExp(`install ztunnel ztunnel .*global\\.platform=${platform}\\b`));
+  }
+  const eks = 'ip-10 aws:///z/i-1 v1.35.1-eks-1 containerd://2.0 {"minikubes":"no"}';
+  assert.doesNotMatch(install(['', '', '', '', ''], { ENCRYPT_TRAFFIC: 'true', STUB_NODE: eks }).calls, /global\.platform/);
+  const openshift = install(['', '', '', '', ''], { ENCRYPT_TRAFFIC: 'true', STUB_NODE: 'n  v1.35 cri-o://1 {"node.openshift.io/os_id":"rhel"}' });
+  assert.equal(openshift.status, 1);
+  assert.doesNotMatch(openshift.calls, CHANGES);
+});
+
+test('stops before any change when the Istio of the cluster has no ambient parts', () => {
+  for (const part of ['STUB_AMBIENT_ENV', 'STUB_CNI', 'STUB_ZTUNNEL']) {
+    const run = install(['', '', '', '', ''], { ENCRYPT_TRAFFIC: 'true', ...AMBIENT_ISTIO, [part]: '' });
+    assert.equal(run.status, 1);
+    assert.match(run.stdout, /cannot encrypt the traffic[\s\S]*Nothing was changed/);
+    assert.doesNotMatch(run.calls, CHANGES);
+  }
+  const complete = install(['', '', '', '', ''], { ENCRYPT_TRAFFIC: 'true', ...AMBIENT_ISTIO });
+  assert.equal(complete.status, 0, complete.stderr);
+  assert.doesNotMatch(complete.calls, /install istio/);
+  // Without the encryption any Istio will do.
+  assert.equal(install(['', '', '', '', ''], { STUB_ISTIOD: 'deployment/istiod' }).status, 0);
+});
+
+test('turns the encryption on and off for a running install in two steps', () => {
+  const step = /istio\.enabled=true --set istio\.mesh=ambient --set networkPolicy\.enabled=false --set istio\.peerAuthentication\.mode=PERMISSIVE$/;
+  const running = { STUB_INSTALLED: '1', STUB_HISTORY: 'deployed' };
+  for (const [env, mesh] of [
+    [{ ...running, ENCRYPT_TRAFFIC: 'true', ...AMBIENT_ISTIO }, 'ambient'],
+    [{ ...MESH_ON, ENCRYPT_TRAFFIC: 'false', ...AMBIENT_ISTIO }, 'none'],
+  ]) {
+    const run = install(['', '', '', '', ''], env);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.releases.length, 2);
+    assert.match(run.releases[0], step);
+    assert.match(run.releases[1], new RegExp(`istio\\.mesh=${mesh} `));
+    assert.doesNotMatch(run.releases[1], /PERMISSIVE/);
+    const wait = run.calls.indexOf('rollout status deployment -l');
+    assert.ok(run.calls.indexOf(run.releases[0]) < wait && wait < run.calls.lastIndexOf(run.releases[1]));
+  }
+});
+
+test('keeps the encryption, the network policies and the domain of the first run', () => {
+  const mesh = install(['', '', '', '', '', '', ''], { ...ASKED, ...MESH_ON, ...AMBIENT_ISTIO, STUB_COOKIE_DOMAIN: '.example.com' });
+  assert.equal(mesh.status, 0, mesh.stderr);
+  assert.equal(mesh.releases.length, 1);
+  assert.match(mesh.release, /istio\.mesh=ambient .*api\.env\.cookieDomain=\.example\.com/);
+  const policies = install(['2', '', '', '', '', '', ''], { ...ASKED, STUB_INSTALLED: '1', STUB_POLICIES: 'networkpolicy/evtivity-api', STUB_CHECK: 'Failed' });
+  assert.equal(policies.status, 0, policies.stderr);
+  assert.match(policies.release, /networkPolicy\.enabled=true /);
+});
+
+test('restricts the traffic behind Envoy Gateway and checks that the cluster does it', () => {
+  const run = (answer, env) => install(['2', answer, '', '', '', '', ''], { ...ASKED, ...env });
+  const on = run('y', { STUB_CHECK: 'Failed' });
+  assert.equal(on.status, 0, on.stderr);
+  assert.match(on.release, /istio\.mesh=none .*networkPolicy\.enabled=true /);
+  assert.match(on.calls, /evtivity-postgresql .*primary\.networkPolicy\.enabled=false/);
+  assert.match(on.calls, /evtivity-redis .*networkPolicy\.enabled=false/);
+  assert.match(on.calls, /image: busybox:[0-9.]+@sha256:[0-9a-f]{64}\n/);
+  assert.match(on.stdout, /Network policies: enforced/);
+  const open = run('y', { STUB_CHECK: 'Succeeded' });
+  assert.equal(open.status, 0);
+  assert.match(open.stdout, /WARNING: the network of this cluster does not enforce/);
+  const off = run('', { STUB_CHECK: 'Succeeded' });
+  assert.match(off.release, /networkPolicy\.enabled=false /);
+  assert.doesNotMatch(off.calls, /network-check|networkPolicy\.enabled=true|primary\.networkPolicy/);
+});
+
+test('refuses a protection that the gateway does not have, or a value it does not know', () => {
+  for (const [gateway, env] of [
+    ['1', { NETWORK_POLICY: 'true' }],
+    ['2', { ENCRYPT_TRAFFIC: 'true' }],
+    ['1', { ENCRYPT_TRAFFIC: 'yes' }],
+  ]) {
+    const run = install([gateway, '', '', '', ''], env);
+    assert.equal(run.status, 1);
+    assert.match(run.stdout, /ENCRYPT_TRAFFIC=true needs Istio/);
+    assert.doesNotMatch(run.calls, CHANGES);
+  }
+});
+
+test('serves the domain of the user', () => {
+  for (const run of [
+    install(['', '', '', '', ''], { DOMAIN: 'example.com' }),
+    install(['', '', 'example.com', '', '', '', ''], ASKED),
+  ]) {
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.calls, /hostname: "\*\.example\.com"/);
+    for (const name of ['csms', 'portal', 'api', 'ocpp', 'ocpi']) assert.match(run.calls, new RegExp(`host: ${name}\\.example\\.com, .*service: ${name} `));
+    assert.match(run.release, /cookieDomain=\.example\.com/);
+    assert.match(run.stdout, /OCPP TLS certificate names: DNS:ocpp\.example\.com,/);
+    assert.doesNotMatch(run.calls, /evtivity\.local/);
+  }
+  const moved = install(['', '', '', '', ''], { DOMAIN: 'example.com', STUB_INSTALLED: '1', STUB_COOKIE_DOMAIN: '.evtivity.local' });
+  assert.match(moved.stdout, /certificate stays and does not name ocpp\.example\.com/);
+  const wrong = install(['', '', '', '', ''], { DOMAIN: 'https://example.com' });
+  assert.equal(wrong.status, 1);
+  assert.doesNotMatch(wrong.calls, CHANGES);
+});
+
+test('does not use the Helm repositories of the user', () => {
+  const { calls } = install(['', '', '', '', '']);
+  assert.match(calls, /HELM_REPOSITORY_CONFIG=.*\/helm\/repositories\.yaml/);
+  assert.match(calls, /HELM_REPOSITORY_CACHE=.*\/helm\/cache/);
 });
