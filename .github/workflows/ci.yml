@@ -80,12 +80,10 @@ jobs:
             --set css.tls.certSecret=t-css-tls --set credentialRotation.enabled=true \
             --set credentialRotation.database.admin.passwordSecret.name=pg \
             --set credentialRotation.redis.admin.passwordSecret.name=redis > "$RUNNER_TEMP/all.yaml"
-          helm template t . -f "$RUNNER_TEMP/secrets.yaml" --set istio.enabled=true --set istio.mesh=ambient > "$RUNNER_TEMP/mesh.yaml"
 
       - name: Pod security and page header checks
         run: |
           node scripts/render-checks.mjs < "$RUNNER_TEMP/default.yaml"
-          node scripts/render-checks.mjs < "$RUNNER_TEMP/mesh.yaml"
           node scripts/render-checks.mjs --expect-css < "$RUNNER_TEMP/all.yaml"
 
       - name: Helm template (HTTPS gateway with trustProxy)

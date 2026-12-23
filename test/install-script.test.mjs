@@ -14,7 +14,7 @@ const dirs = [];
 after(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
 // The questions with an answer of their own test are answered here; undefined asks them.
-const ANSWERED = { DOMAIN: 'evtivity.local', ENCRYPT_TRAFFIC: 'false', NETWORK_POLICY: 'false' };
+const ANSWERED = { KEEP_SETTINGS: 'false', DOMAIN: 'evtivity.local', ENCRYPT_TRAFFIC: 'false', NETWORK_POLICY: 'false' };
 const ASKED = { DOMAIN: undefined, ENCRYPT_TRAFFIC: undefined, NETWORK_POLICY: undefined };
 // What the cluster answers when the encryption is on, and when Istio is there with all its parts.
 const MESH_ON = { STUB_INSTALLED: '1', STUB_HISTORY: 'deployed', STUB_MESH: 'ambient ambient' };
@@ -48,6 +48,9 @@ case "${name} $*" in
   "helm repo add"*) env | grep '^HELM_REPOSITORY' >> "${calls}" ;;
   "helm upgrade --install evtivity /"*)
     for arg in "$@"; do case "$arg" in */hosts.yaml) cat "$arg" >> "${calls}" ;; esac; done ;;
+  "helm version"*) printf '%s' "\${STUB_HELM:-v3.14.0}" ;;
+  "kubectl get deployment --namespace evtivity"*/version*)
+    if grep -q '^helm upgrade evtivity ' "${calls}"; then printf 0.2.0; else printf 0.1.56; fi ;;
   "helm status"*) [ -n "$STUB_INSTALLED" ] || exit 1 ;;
   "helm history"*)
     [ -n "$STUB_HISTORY" ] || exit 1
@@ -324,4 +327,40 @@ test('does not use the Helm repositories of the user', () => {
   const { calls } = install(['', '', '', '', '']);
   assert.match(calls, /HELM_REPOSITORY_CONFIG=.*\/helm\/repositories\.yaml/);
   assert.match(calls, /HELM_REPOSITORY_CACHE=.*\/helm\/cache/);
+});
+
+test('upgrades a working install and keeps its settings with the default answer', () => {
+  for (const status of ['deployed', 'superseded']) {
+    const run = install([''], { ...ASKED, KEEP_SETTINGS: undefined, STUB_HISTORY: status, STUB_INSTALLED: '1' });
+    assert.equal(run.status, 0, run.stderr);
+    const changes = run.calls.split('\n').filter((l) => CHANGES.test(l) || /upgrade|delete/.test(l));
+    assert.equal(changes.length, 1);
+    assert.match(changes[0], /^helm upgrade evtivity \/\S+ --namespace evtivity --reset-then-reuse-values --wait --timeout 15m$/);
+    assert.match(run.stdout, /upgraded: 0\.1\.56 -> 0\.2\.0/);
+    assert.doesNotMatch(run.stdout, /gateway implementation|Admin password/);
+  }
+});
+
+test('goes through every question when the settings may be reset, and never asks on a first install', () => {
+  const env = { KEEP_SETTINGS: undefined, STUB_INSTALLED: '1', STUB_HISTORY: 'deployed' };
+  const run = install(['n', '', '', '', '', ''], env);
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /settings that you added outside this script are reset/);
+  assert.doesNotMatch(run.calls, /reset-then-reuse-values/);
+  assert.match(run.release, /dependencies\.postgresHost=evtivity-postgresql /);
+  for (const first of [{}, { STUB_HISTORY: 'failed' }]) {
+    const fresh = install(['', '', '', '', ''], { KEEP_SETTINGS: undefined, ...first });
+    assert.equal(fresh.status, 0, fresh.stderr);
+    assert.doesNotMatch(fresh.calls, /reset-then-reuse-values/);
+  }
+});
+
+test('names the Helm version that keeping the settings needs', () => {
+  const run = (version) => install([], { KEEP_SETTINGS: 'true', STUB_HISTORY: 'deployed', STUB_INSTALLED: '1', STUB_HELM: version });
+  for (const old of ['v3.12.0', 'v3.9.4']) {
+    assert.equal(run(old).status, 1);
+    assert.match(run(old).stdout, /needs Helm 3\.14 or later/);
+    assert.doesNotMatch(run(old).calls, /upgrade/);
+  }
+  for (const recent of ['v3.14.0', 'v3.22.1', 'v4.0.1']) assert.equal(run(recent).status, 0);
 });

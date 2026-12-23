@@ -17,6 +17,13 @@ stored_or_new() {
   if [ -n "$value" ]; then printf '%s' "$value"; else generate_secret; fi
 }
 
+# ask_yes_no <question> <default y or n>: true or false.
+ask_yes_no() {
+  local answer
+  read -r -p "$1 (y/n) [$2]: " answer
+  if [ "${answer:-$2}" = "y" ]; then echo true; else echo false; fi
+}
+
 # Runs an install step without its output and shows the output when the step fails.
 quiet() {
   local log="$WORK_DIR/step.log"
@@ -132,6 +139,57 @@ echo "Release:   $RELEASE"
 echo "Namespace: $NAMESPACE"
 echo ""
 
+# --wait: the migration is a pre-install hook, so the pods start on a migrated
+# schema. It also waits for the ocpp-tls LoadBalancer address: a cluster without
+# a load balancer provider (kind, minikube without metallb or tunnel) needs one,
+# or CSMS_WAIT=false.
+set_wait_args() {
+  CSMS_WAIT_ARGS=(--wait --timeout "${CSMS_WAIT_TIMEOUT:-15m}")
+  if [ "${CSMS_WAIT:-true}" = "false" ]; then
+    CSMS_WAIT_ARGS=()
+  elif kubectl config current-context 2>/dev/null | grep -q minikube; then
+    echo "On minikube, run 'minikube tunnel' in another terminal now and keep it open:"
+    echo "this step waits until the OCPP TLS LoadBalancer has an address."
+  fi
+}
+
+PART_OF="app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/part-of=evtivity-csms"
+
+# --- A working install: upgrade only? ---
+# KEEP_SETTINGS=true or false skips the question.
+HISTORY="$(helm history "$RELEASE" --namespace "$NAMESPACE" 2>/dev/null || true)"
+INSTALLED=false
+if printf '%s\n' "$HISTORY" | grep -Eq '[[:space:]](deployed|superseded)[[:space:]]'; then INSTALLED=true; fi
+
+installed_version() {
+  kubectl get deployment --namespace "$NAMESPACE" -l "$PART_OF" \
+    -o 'jsonpath={.items[0].metadata.labels.app\.kubernetes\.io/version}' 2>/dev/null || true
+}
+
+if [ "$INSTALLED" = "true" ]; then
+  [ -n "${KEEP_SETTINGS:-}" ] || KEEP_SETTINGS="$(ask_yes_no "Upgrade and keep all settings?" y)"
+  if [ "$KEEP_SETTINGS" = "true" ]; then
+    helm_version="$(helm version --template '{{.Version}}' | sed 's/^v//')"
+    if [ "$(printf '%s\n' 3.14.0 "$helm_version" | sort -V | head -n 1)" != "3.14.0" ]; then
+      echo "Error: an upgrade that keeps all settings needs Helm 3.14 or later. This is Helm $helm_version."
+      echo "Update Helm and run this script again. Nothing was changed."
+      exit 1
+    fi
+    if [ -n "${ENCRYPT_TRAFFIC:-}${NETWORK_POLICY:-}${DOMAIN:-}" ]; then
+      echo "ENCRYPT_TRAFFIC, NETWORK_POLICY and DOMAIN are not applied, because the settings stay as they are."
+    fi
+    before="$(installed_version)"
+    set_wait_args
+    helm upgrade "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" --reset-then-reuse-values \
+      ${CSMS_WAIT_ARGS[@]+"${CSMS_WAIT_ARGS[@]}"}
+    echo ""
+    echo "EVtivity CSMS upgraded: ${before:-unknown} -> $(installed_version)"
+    exit 0
+  fi
+  echo "The script sets up everything again: settings that you added outside this script are reset."
+  echo ""
+fi
+
 # --- Select Gateway Implementation ---
 echo "Select gateway implementation:"
 echo "  1) Istio - gateway of the Istio service mesh (recommended)"
@@ -159,19 +217,11 @@ esac
 # With Istio: encrypted and restricted (ENCRYPT_TRAFFIC=true or false skips the question).
 # With Envoy Gateway: restricted by network policies (NETWORK_POLICY=true or false).
 # The default answer is what the running install has.
-PART_OF="app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/part-of=evtivity-csms"
 MESH_BEFORE=none
 if kubectl get deployment --namespace "$NAMESPACE" -l "$PART_OF" \
   -o 'jsonpath={.items[*].spec.template.metadata.labels.istio\.io/dataplane-mode}' 2>/dev/null | grep -q ambient; then
   MESH_BEFORE=ambient
 fi
-
-# ask_yes_no <question> <default y or n>: true or false.
-ask_yes_no() {
-  local answer
-  read -r -p "$1 (y/n) [$2]: " answer
-  if [ "${answer:-$2}" = "y" ]; then echo true; else echo false; fi
-}
 
 case "${ENCRYPT_TRAFFIC:-false} ${NETWORK_POLICY:-false} $ISTIO_ENABLED" in
   "true false true" | "false true false" | "false false "*) ;;
@@ -693,26 +743,11 @@ echo "Installing EVtivity CSMS..."
 # The admin user comes from a hook that runs on an install only. After a first install that failed,
 # a second run would count as an upgrade and end without an admin user: remove the failed release,
 # so this run installs again. The database, the passwords and the keys above stay.
-INSTALLED=false
-if history="$(helm history "$RELEASE" --namespace "$NAMESPACE" 2>/dev/null)"; then
-  if printf '%s\n' "$history" | grep -Eq '[[:space:]](deployed|superseded)[[:space:]]'; then
-    INSTALLED=true
-  else
-    echo "Removing the first install, which did not finish..."
-    quiet helm uninstall "$RELEASE" --namespace "$NAMESPACE" --wait
-  fi
+if [ -n "$HISTORY" ] && [ "$INSTALLED" = "false" ]; then
+  echo "Removing the first install, which did not finish..."
+  quiet helm uninstall "$RELEASE" --namespace "$NAMESPACE" --wait
 fi
-# --wait: the migration is a pre-install hook, so the pods start on a migrated
-# schema. It also waits for the ocpp-tls LoadBalancer address: a cluster without
-# a load balancer provider (kind, minikube without metallb or tunnel) needs one,
-# or CSMS_WAIT=false.
-CSMS_WAIT_ARGS=(--wait --timeout "${CSMS_WAIT_TIMEOUT:-15m}")
-if [ "${CSMS_WAIT:-true}" = "false" ]; then
-  CSMS_WAIT_ARGS=()
-elif kubectl config current-context 2>/dev/null | grep -q minikube; then
-  echo "On minikube, run 'minikube tunnel' in another terminal now and keep it open:"
-  echo "this step waits until the OCPP TLS LoadBalancer has an address."
-fi
+set_wait_args
 # The host names. Helm replaces lists as a whole, so the file holds them complete.
 {
   printf 'gatewayAPI:\n  gateway:\n    listeners:\n'

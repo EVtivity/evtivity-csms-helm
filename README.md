@@ -68,6 +68,8 @@ bash evtivity-csms/scripts/install.sh
 
 The script prompts for gateway implementation (Istio or Envoy Gateway), installs PostgreSQL, Redis, generates OCPP TLS certificates, and deploys the CSMS chart with random secrets.
 
+On a working install the script asks "Upgrade and keep all settings?" first. Yes, the default, upgrades the CSMS only and keeps every value of the release, also the ones you set outside the script. It needs Helm 3.14 or later (`helm upgrade --reset-then-reuse-values`). No goes through every question again and resets the values that you set outside the script. `KEEP_SETTINGS=true` or `false` answers the question.
+
 To provide your own secrets:
 
 ```bash
@@ -81,7 +83,9 @@ The bundled PostgreSQL and Redis use pinned Bitnami chart versions that were tes
 
 The script installs the CSMS chart with `helm upgrade --install --wait` (timeout `CSMS_WAIT_TIMEOUT`, default `15m`). Helm then also waits for the OCPP TLS LoadBalancer to get an address. On a cluster without a load balancer provider (kind, or minikube without `minikube tunnel` or the metallb addon), set `CSMS_WAIT=false`.
 
-To serve your own domain, set `DOMAIN=example.com` or answer the question of the script. The gateway then serves `csms.`, `portal.`, `api.`, `ocpp.` and `ocpi.example.com`, and the OCPP TLS certificate names `ocpp.example.com`. Point these names to the address of the gateway. A second run keeps the domain. The gateway serves HTTP: for HTTPS, set your own `gatewayAPI.gateway.listeners` with a certificate.
+To serve your own domain, set `DOMAIN=example.com` or answer the question of the script. The gateway then serves `csms.`, `portal.`, `api.`, `ocpp.` and `ocpi.example.com`, and the OCPP TLS certificate names `ocpp.example.com`. Point these names to the address of the gateway. The gateway serves HTTP: for HTTPS, set your own `gatewayAPI.gateway.listeners` with a certificate.
+
+To change the domain of a working install, put the host names of `gatewayAPI.gateway.listeners` and `gatewayAPI.routes` (copy both lists from `values.yaml`) and `api.env.cookieDomain: .example.com` into a file, and run `helm upgrade evtivity . -n evtivity --reset-then-reuse-values -f domain.yaml`. The OCPP TLS certificate keeps its names: see "OCPP TLS".
 
 To use external databases instead of bundled ones, answer `n` to the PostgreSQL or Redis question. The script then asks for the connection details. A server whose host is set in the environment counts as external, and the script asks only for its missing passwords:
 
@@ -493,27 +497,37 @@ With the option on, every component runs under a service account of its own, `<r
 
 ##### Turn It On or Off
 
-A pod outside the mesh cannot reach a pod that accepts encrypted connections only. So a running install changes in two steps, in both directions. A second run of `scripts/install.sh` does both steps. The databases restart once. With Helm:
+A pod outside the mesh cannot reach a pod that accepts encrypted connections only. So a running install changes in two steps, in both directions. `scripts/install.sh` does both, together with the databases, when you answer no to "Upgrade and keep all settings?". To keep all settings, use Helm 3.14 or later:
 
 ```bash
-# Step 1: every pod in the mesh, nothing refused yet
-helm upgrade evtivity . -n evtivity --reuse-values \
+# On only, before step 1: put the bundled databases into the mesh. Each restarts once.
+helm upgrade evtivity-postgresql postgresql --repo https://charts.bitnami.com/bitnami --version 18.12.4 \
+  -n evtivity --reset-then-reuse-values --wait --set primary.networkPolicy.enabled=false \
+  --set 'primary.podLabels.istio\.io/dataplane-mode=ambient'
+helm upgrade evtivity-redis redis --repo https://charts.bitnami.com/bitnami --version 25.5.3 \
+  -n evtivity --reset-then-reuse-values --wait --set networkPolicy.enabled=false \
+  --set 'master.podLabels.istio\.io/dataplane-mode=ambient'
+
+# Step 1: every pod in the mesh, nothing refused yet. Wait until no old pod runs.
+helm upgrade evtivity . -n evtivity --reset-then-reuse-values \
   --set istio.mesh=ambient --set istio.peerAuthentication.mode=PERMISSIVE
 kubectl rollout status deployment -n evtivity -l app.kubernetes.io/part-of=evtivity-csms
 
 # Step 2, on: refuse unencrypted connections and unknown callers
-helm upgrade evtivity . -n evtivity --reuse-values --set istio.peerAuthentication.mode=STRICT
+helm upgrade evtivity . -n evtivity --reset-then-reuse-values --set istio.peerAuthentication.mode=STRICT
 
 # Step 2, off: take the pods out of the mesh
-helm upgrade evtivity . -n evtivity --reuse-values \
+helm upgrade evtivity . -n evtivity --reset-then-reuse-values \
   --set istio.mesh=none --set istio.peerAuthentication.mode=STRICT
 ```
+
+The databases may stay in the mesh when you turn the encryption off: without rules they accept every connection, as before. Later upgrades keep the option.
 
 The chart refuses the upgrade when you skip step 1. `helm template` and Argo CD cannot read the cluster, so there the check does not run.
 
 `helm rollback` runs no check. Roll back to a revision without encryption freely. To return to a revision with `STRICT` from one without encryption, run the two steps instead.
 
-If you install the Bitnami PostgreSQL and Redis yourself, put their pods into the mesh too, and turn off their own network policy, which refuses the tunnel port 15008: `primary.podLabels."istio\.io/dataplane-mode"=ambient` and `primary.networkPolicy.enabled=false` for PostgreSQL, `master.podLabels."istio\.io/dataplane-mode"=ambient` and `networkPolicy.enabled=false` for Redis.
+The network policy of the Bitnami charts refuses the tunnel port 15008 of the mesh, so the commands above turn it off. Do the same for a PostgreSQL or Redis that you installed yourself.
 
 ##### Add the Ambient Parts to an Existing Istio
 
@@ -544,7 +558,15 @@ networkPolicy:
           kubernetes.io/metadata.name: ingress-nginx
 ```
 
-The Bitnami PostgreSQL and Redis charts render a network policy that admits everyone on the database port. Network policies add up, so the script turns theirs off. Do the same if you install them yourself (`primary.networkPolicy.enabled=false`, `networkPolicy.enabled=false`).
+The Bitnami PostgreSQL and Redis charts render a network policy that admits everyone on the database port. Network policies add up, so the script turns theirs off. To turn the policies on for a working install and keep all settings (off: `false` in the last command):
+
+```bash
+helm upgrade evtivity-postgresql postgresql --repo https://charts.bitnami.com/bitnami --version 18.12.4 \
+  -n evtivity --reset-then-reuse-values --set primary.networkPolicy.enabled=false
+helm upgrade evtivity-redis redis --repo https://charts.bitnami.com/bitnami --version 25.5.3 \
+  -n evtivity --reset-then-reuse-values --set networkPolicy.enabled=false
+helm upgrade evtivity . -n evtivity --reset-then-reuse-values --set networkPolicy.enabled=true
+```
 
 ### Monitoring
 
