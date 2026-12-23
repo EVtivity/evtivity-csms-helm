@@ -14,8 +14,8 @@ const dirs = [];
 after(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
 // The questions with an answer of their own test are answered here; undefined asks them.
-const ANSWERED = { KEEP_SETTINGS: 'false', DOMAIN: 'evtivity.local', ENCRYPT_TRAFFIC: 'false', NETWORK_POLICY: 'false' };
-const ASKED = { DOMAIN: undefined, ENCRYPT_TRAFFIC: undefined, NETWORK_POLICY: undefined };
+const ANSWERED = { KEEP_SETTINGS: 'false', ENCRYPT_TRAFFIC: 'false', NETWORK_POLICY: 'false' };
+const ASKED = { ENCRYPT_TRAFFIC: undefined, NETWORK_POLICY: undefined };
 // What the cluster answers when the encryption is on, and when Istio is there with all its parts.
 const MESH_ON = { STUB_INSTALLED: '1', STUB_HISTORY: 'deployed', STUB_MESH: 'ambient ambient' };
 const AMBIENT_ISTIO = { STUB_ISTIOD: 'deployment/istiod', STUB_AMBIENT_ENV: 'true', STUB_CNI: 'x', STUB_ZTUNNEL: 'x' };
@@ -43,11 +43,8 @@ case "${name} $*" in
   "kubectl get pods -A -l app=ztunnel"*) echo "$STUB_ZTUNNEL" ;;
   "kubectl get nodes"*) echo "$STUB_NODE" ;;
   "kubectl get networkpolicy"*) echo "$STUB_POLICIES" ;;
-  "kubectl get configmap evtivity-config"*) printf '%s' "$STUB_COOKIE_DOMAIN" ;;
   "kubectl get pod evtivity-network-check"*) printf '%s' "$STUB_CHECK" ;;
   "helm repo add"*) env | grep '^HELM_REPOSITORY' >> "${calls}" ;;
-  "helm upgrade --install evtivity /"*)
-    for arg in "$@"; do case "$arg" in */hosts.yaml) cat "$arg" >> "${calls}" ;; esac; done ;;
   "helm version"*) printf '%s' "\${STUB_HELM:-v3.14.0}" ;;
   "kubectl get deployment --namespace evtivity"*/version*)
     if grep -q '^helm upgrade evtivity ' "${calls}"; then printf 0.2.0; else printf 0.1.56; fi ;;
@@ -189,7 +186,7 @@ test('keeps the OCPP certificate on a second run unless other names are asked fo
 const ISTIO_PARTS = [/install istio-base base /, /install istiod istiod /, /install istio-cni cni /, /install ztunnel ztunnel /];
 
 test('encrypts nothing with the default answers', () => {
-  const run = install(['', '', '', '', '', '', ''], ASKED);
+  const run = install(['', '', '', '', '', ''], ASKED);
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.release, /istio\.enabled=true .*istio\.mesh=none .*networkPolicy\.enabled=false /);
   assert.doesNotMatch(run.calls, /istio-cni cni|ztunnel ztunnel|profile=ambient|primary\.(pod|network)|networkPolicy\.enabled=true/);
@@ -197,7 +194,7 @@ test('encrypts nothing with the default answers', () => {
 });
 
 test('installs the ambient parts and puts the databases into the mesh', () => {
-  const run = install(['1', 'y', '', '', '', '', ''], { ...ASKED, STUB_NODE: 'n1 kind://x v1.35.1 containerd://2 {}' });
+  const run = install(['1', 'y', '', '', '', ''], { ...ASKED, STUB_NODE: 'n1 kind://x v1.35.1 containerd://2 {}' });
   assert.equal(run.status, 0, run.stderr);
   const lines = run.calls.split('\n').filter((l) => ISTIO_PARTS.some((part) => part.test(l)));
   assert.equal(lines.length, 4);
@@ -264,18 +261,18 @@ test('turns the encryption on and off for a running install in two steps', () =>
   }
 });
 
-test('keeps the encryption, the network policies and the domain of the first run', () => {
-  const mesh = install(['', '', '', '', '', '', ''], { ...ASKED, ...MESH_ON, ...AMBIENT_ISTIO, STUB_COOKIE_DOMAIN: '.example.com' });
+test('keeps the encryption and the network policies of the first run', () => {
+  const mesh = install(['', '', '', '', '', ''], { ...ASKED, ...MESH_ON, ...AMBIENT_ISTIO });
   assert.equal(mesh.status, 0, mesh.stderr);
   assert.equal(mesh.releases.length, 1);
-  assert.match(mesh.release, /istio\.mesh=ambient .*api\.env\.cookieDomain=\.example\.com/);
-  const policies = install(['2', '', '', '', '', '', ''], { ...ASKED, STUB_INSTALLED: '1', STUB_POLICIES: 'networkpolicy/evtivity-api', STUB_CHECK: 'Failed' });
+  assert.match(mesh.release, /istio\.mesh=ambient/);
+  const policies = install(['2', '', '', '', '', ''], { ...ASKED, STUB_INSTALLED: '1', STUB_POLICIES: 'networkpolicy/evtivity-api', STUB_CHECK: 'Failed' });
   assert.equal(policies.status, 0, policies.stderr);
   assert.match(policies.release, /networkPolicy\.enabled=true /);
 });
 
 test('restricts the traffic behind Envoy Gateway and checks that the cluster does it', () => {
-  const run = (answer, env) => install(['2', answer, '', '', '', '', ''], { ...ASKED, ...env });
+  const run = (answer, env) => install(['2', answer, '', '', '', ''], { ...ASKED, ...env });
   const on = run('y', { STUB_CHECK: 'Failed' });
   assert.equal(on.status, 0, on.stderr);
   assert.match(on.release, /istio\.mesh=none .*networkPolicy\.enabled=true /);
@@ -302,25 +299,6 @@ test('refuses a protection that the gateway does not have, or a value it does no
     assert.match(run.stdout, /ENCRYPT_TRAFFIC=true needs Istio/);
     assert.doesNotMatch(run.calls, CHANGES);
   }
-});
-
-test('serves the domain of the user', () => {
-  for (const run of [
-    install(['', '', '', '', ''], { DOMAIN: 'example.com' }),
-    install(['', '', 'example.com', '', '', '', ''], ASKED),
-  ]) {
-    assert.equal(run.status, 0, run.stderr);
-    assert.match(run.calls, /hostname: "\*\.example\.com"/);
-    for (const name of ['csms', 'portal', 'api', 'ocpp', 'ocpi']) assert.match(run.calls, new RegExp(`host: ${name}\\.example\\.com, .*service: ${name} `));
-    assert.match(run.release, /cookieDomain=\.example\.com/);
-    assert.match(run.stdout, /OCPP TLS certificate names: DNS:ocpp\.example\.com,/);
-    assert.doesNotMatch(run.calls, /evtivity\.local/);
-  }
-  const moved = install(['', '', '', '', ''], { DOMAIN: 'example.com', STUB_INSTALLED: '1', STUB_COOKIE_DOMAIN: '.evtivity.local' });
-  assert.match(moved.stdout, /certificate stays and does not name ocpp\.example\.com/);
-  const wrong = install(['', '', '', '', ''], { DOMAIN: 'https://example.com' });
-  assert.equal(wrong.status, 1);
-  assert.doesNotMatch(wrong.calls, CHANGES);
 });
 
 test('does not use the Helm repositories of the user', () => {

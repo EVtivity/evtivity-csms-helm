@@ -83,10 +83,6 @@ The bundled PostgreSQL and Redis use pinned Bitnami chart versions that were tes
 
 The script installs the CSMS chart with `helm upgrade --install --wait` (timeout `CSMS_WAIT_TIMEOUT`, default `15m`). Helm then also waits for the OCPP TLS LoadBalancer to get an address. On a cluster without a load balancer provider (kind, or minikube without `minikube tunnel` or the metallb addon), set `CSMS_WAIT=false`.
 
-To serve your own domain, set `DOMAIN=example.com` or answer the question of the script. The gateway then serves `csms.`, `portal.`, `api.`, `ocpp.` and `ocpi.example.com`, and the OCPP TLS certificate names `ocpp.example.com`. Point these names to the address of the gateway. The gateway serves HTTP: for HTTPS, set your own `gatewayAPI.gateway.listeners` with a certificate.
-
-To change the domain of a working install, put the host names of `gatewayAPI.gateway.listeners` and `gatewayAPI.routes` (copy both lists from `values.yaml`) and `api.env.cookieDomain: .example.com` into a file, and run `helm upgrade evtivity . -n evtivity --reset-then-reuse-values -f domain.yaml`. The OCPP TLS certificate keeps its names: see "OCPP TLS".
-
 To use external databases instead of bundled ones, answer `n` to the PostgreSQL or Redis question. The script then asks for the connection details. A server whose host is set in the environment counts as external, and the script asks only for its missing passwords:
 
 ```bash
@@ -435,7 +431,7 @@ Enabled by default. Creates a LoadBalancer service on port 8443 for direct stati
 
 The install script generates self-signed certificates automatically. The server certificate keeps `CN=EVtivity OCPP Server` and lists the names stations connect to as subjectAltName entries, so stations that verify the hostname accept it:
 
-- `ocpp.<DOMAIN>` (default `ocpp.evtivity.local`). Set `OCPP_TLS_HOSTS` (comma-separated DNS names) to use other names, such as the DNS name of the TLS LoadBalancer.
+- The OCPP gateway route host(s) from `gatewayAPI.routes` in `values.yaml` (default `ocpp.evtivity.local`). Set `OCPP_TLS_HOSTS` (comma-separated DNS names) to use other names, such as the DNS name of the TLS LoadBalancer.
 - The IP addresses in `OCPP_TLS_IPS` (comma-separated), for stations that connect to the TLS LoadBalancer by IP.
 - The in-cluster OCPP Service names (`<release>-ocpp`, `<release>-ocpp.<namespace>`, `.svc`, `.svc.cluster.local`), used by the simulator.
 

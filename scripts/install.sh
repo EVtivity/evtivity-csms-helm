@@ -175,8 +175,8 @@ if [ "$INSTALLED" = "true" ]; then
       echo "Update Helm and run this script again. Nothing was changed."
       exit 1
     fi
-    if [ -n "${ENCRYPT_TRAFFIC:-}${NETWORK_POLICY:-}${DOMAIN:-}" ]; then
-      echo "ENCRYPT_TRAFFIC, NETWORK_POLICY and DOMAIN are not applied, because the settings stay as they are."
+    if [ -n "${ENCRYPT_TRAFFIC:-}${NETWORK_POLICY:-}" ]; then
+      echo "ENCRYPT_TRAFFIC and NETWORK_POLICY are not applied, because the settings stay as they are."
     fi
     before="$(installed_version)"
     set_wait_args
@@ -270,20 +270,6 @@ if [ "$MESH" = "ambient" ] && [ "$ISTIO_INSTALLED" = "true" ]; then
     echo "Nothing was changed."
     exit 1
   fi
-fi
-
-# --- Domain ---
-# DOMAIN=example.com serves csms., portal., api., ocpp. and ocpi.example.com. A second run keeps it.
-DEFAULT_DOMAIN="evtivity.local"
-DOMAIN_BEFORE="$(kubectl get configmap "${RELEASE}-config" --namespace "$NAMESPACE" -o 'jsonpath={.data.COOKIE_DOMAIN}' 2>/dev/null || true)"
-DOMAIN_BEFORE="${DOMAIN_BEFORE#.}"
-if [ -z "${DOMAIN:-}" ]; then
-  read -r -p "Domain of the web addresses [${DOMAIN_BEFORE:-$DEFAULT_DOMAIN}]: " DOMAIN
-  DOMAIN="${DOMAIN:-${DOMAIN_BEFORE:-$DEFAULT_DOMAIN}}"
-fi
-if ! echo "$DOMAIN" | grep -Eq '^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?$'; then
-  echo "Invalid domain: $DOMAIN (example: example.com)"
-  exit 1
 fi
 
 # --- Install bundled PostgreSQL and Redis? ---
@@ -400,7 +386,8 @@ fi
 # --- Names for the OCPP TLS server certificate ---
 # Stations that verify the hostname reject a certificate without a matching
 # subjectAltName. Checked here, before anything is installed.
-# OCPP_TLS_HOSTS: comma-separated DNS names. Default: ocpp.<DOMAIN>.
+# OCPP_TLS_HOSTS: comma-separated DNS names. Default: the OCPP gateway route
+#   host(s) in values.yaml.
 # OCPP_TLS_IPS: comma-separated IP addresses (e.g. the TLS LoadBalancer IP).
 # The in-cluster OCPP Service names (used by the simulator) are always added.
 # With neither set, a second run keeps the certificate of the first one.
@@ -410,7 +397,11 @@ if [ -z "${OCPP_TLS_HOSTS:-}${OCPP_TLS_IPS:-}" ] &&
   KEEP_OCPP_TLS=true
 fi
 if [ -z "${OCPP_TLS_HOSTS:-}" ]; then
-  OCPP_TLS_HOSTS="ocpp.${DOMAIN}"
+  OCPP_TLS_HOSTS="$(awk '
+    /^[^[:space:]#]/ { in_gw = ($0 ~ /^gatewayAPI:/) }
+    in_gw && /^[[:space:]]*- host:/ { host = $3 }
+    in_gw && /^[[:space:]]*service:[[:space:]]*ocpp[[:space:]]*$/ && host != "" { print host }
+  ' "$CHART_DIR/values.yaml" | tr -d "\"'" | sort -u | paste -sd, -)"
 fi
 OCPP_TLS_IPS="${OCPP_TLS_IPS:-}"
 
@@ -435,12 +426,7 @@ for ip in $(echo "$OCPP_TLS_IPS" | tr ',' ' '); do
   fi
   add_san "IP:$ip"
 done
-if [ "$KEEP_OCPP_TLS" != "true" ]; then
-  echo "OCPP TLS certificate names: $OCPP_SAN"
-elif [ -n "$DOMAIN_BEFORE" ] && [ "$DOMAIN" != "$DOMAIN_BEFORE" ]; then
-  echo "WARNING: the OCPP TLS certificate stays and does not name ocpp.${DOMAIN}. For a new one, whose CA"
-  echo "every station must then trust, run again with OCPP_TLS_HOSTS=ocpp.${DOMAIN}."
-fi
+[ "$KEEP_OCPP_TLS" = "true" ] || echo "OCPP TLS certificate names: $OCPP_SAN"
 
 # --- Redis ACL users: one per service (redis/acl-rules.conf) ---
 # Bundled Redis: passwords are generated unless REDIS_<USER>_PASSWORD is set.
@@ -748,20 +734,10 @@ if [ -n "$HISTORY" ] && [ "$INSTALLED" = "false" ]; then
   quiet helm uninstall "$RELEASE" --namespace "$NAMESPACE" --wait
 fi
 set_wait_args
-# The host names. Helm replaces lists as a whole, so the file holds them complete.
-{
-  printf 'gatewayAPI:\n  gateway:\n    listeners:\n'
-  printf '      - { name: http, hostname: "*.%s", port: 80, protocol: HTTP }\n  routes:\n' "$DOMAIN"
-  for service in csms ocpp portal api ocpi; do
-    printf '    - { host: %s.%s, rules: [{ path: /, service: %s }] }\n' "$service" "$DOMAIN" "$service"
-  done
-} > "$WORK_DIR/hosts.yaml"
-
 # install_csms <helm options...>: the last options win.
 install_csms() {
   helm upgrade --install "$RELEASE" "$CHART_DIR" \
     --namespace "$NAMESPACE" \
-    -f "$WORK_DIR/hosts.yaml" \
     ${CSMS_WAIT_ARGS[@]+"${CSMS_WAIT_ARGS[@]}"} \
     --set fullnameOverride="$RELEASE" \
     --set 'image.pullSecrets[0].name=ghcr-secret' \
@@ -796,7 +772,7 @@ install_csms() {
     --set ocpiSim.enabled=true \
     --set ocpiCpoSim.enabled=true \
     --set initialAdmin.password="$ADMIN_PASSWORD" \
-    --set api.env.cookieDomain=".${DOMAIN}" \
+    --set api.env.cookieDomain=".evtivity.local" \
     ${ROTATION_ARGS[@]+"${ROTATION_ARGS[@]}"} \
     "$@"
 }
@@ -828,9 +804,6 @@ if [ "$INSTALLED" = "true" ]; then
   echo "Admin password: unchanged"
 else
   echo "Admin password: $ADMIN_PASSWORD (must be changed on first login)"
-fi
-if [ "$DOMAIN" != "$DEFAULT_DOMAIN" ]; then
-  echo "Point these names to the address of the gateway: csms, portal, api, ocpp and ocpi.${DOMAIN}"
 fi
 if [ "$MONITORING_ENABLED" = "true" ]; then echo "Grafana admin password: $GRAFANA_ADMIN_PASSWORD"; fi
 
