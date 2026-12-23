@@ -21,11 +21,11 @@ Helm chart for deploying [EVtivity CSMS](https://github.com/EVtivity/evtivity-cs
 ## Quick Start (minikube)
 
 ```bash
-minikube start --cpus=4 --memory=12288
+minikube start --cpus=4 --memory=8192
 ./scripts/install.sh
 ```
 
-12GB is the minimum with all services enabled (monitoring, simulators). Set Docker Desktop memory to at least 14GB (Settings > Resources) to allow headroom for rolling updates. With monitoring and simulators disabled, 8GB is sufficient.
+8 GB is enough for all services, monitoring and simulators included. Give Docker Desktop at least 10 GB (Settings > Resources).
 
 The script installs all dependencies (Istio or Envoy Gateway, PostgreSQL, Redis), generates TLS certificates, and deploys the CSMS.
 
@@ -62,17 +62,20 @@ The script prompts for gateway implementation (Istio or Envoy Gateway), installs
 To provide your own secrets:
 
 ```bash
-POSTGRES_PASSWORD=mypass REDIS_PASSWORD=mypass JWT_SECRET=mysecret SETTINGS_ENCRYPTION_KEY=mykey ./scripts/install.sh
+JWT_SECRET="$(openssl rand -hex 32)" SETTINGS_ENCRYPTION_KEY="$(openssl rand -hex 32)" \
+  POSTGRES_PASSWORD="<password>" REDIS_PASSWORD="<password>" ./scripts/install.sh
 ```
+
+`JWT_SECRET` and `SETTINGS_ENCRYPTION_KEY` need at least 32 characters. A second run of the script keeps the keys and the PostgreSQL password of the first one. Use letters and digits only in the passwords: they become part of a connection URL.
 
 The bundled PostgreSQL and Redis use pinned Bitnami chart versions that were tested with this chart (PostgreSQL 18.12.4, Redis 25.5.3). `POSTGRES_CHART_VERSION` and `REDIS_CHART_VERSION` override them. Redis chart 27 and later do not start with the per-service ACL users: they mount the ACL file into a read-only configuration volume.
 
 The script installs the CSMS chart with `helm upgrade --install --wait` (timeout `CSMS_WAIT_TIMEOUT`, default `15m`). Helm then also waits for the OCPP TLS LoadBalancer to get an address. On a cluster without a load balancer provider (kind, or minikube without `minikube tunnel` or the metallb addon), set `CSMS_WAIT=false`.
 
-To use external databases instead of bundled ones:
+To use external databases instead of bundled ones, answer `n` to the PostgreSQL or Redis question. The script then asks for the connection details. A server whose host is set in the environment counts as external, and the script asks only for its missing passwords:
 
 ```bash
-POSTGRES_HOST=db.example.com REDIS_HOST=redis.example.com ./scripts/install.sh
+POSTGRES_HOST=db.example.com POSTGRES_PASSWORD="<password>" REDIS_HOST=redis.example.com ./scripts/install.sh
 ```
 
 ## Uninstall
@@ -81,7 +84,7 @@ POSTGRES_HOST=db.example.com REDIS_HOST=redis.example.com ./scripts/install.sh
 ./scripts/uninstall.sh
 ```
 
-Removes all Helm releases and prompts to delete PVCs and the namespace.
+Removes all Helm releases and the Secrets of the install script, then asks whether to delete the PVCs. The namespace stays; delete it with `kubectl delete namespace evtivity`.
 
 ## Upgrading
 
@@ -390,7 +393,7 @@ The API host also serves the bus depot interface (VDV 463): depot management sys
 
 The install script prompts for gateway implementation:
 
-- **Istio** (default): Service mesh with inter-service mTLS and AuthorizationPolicy
+- **Istio** (default): the gateway of the Istio service mesh
 - **Envoy Gateway**: Lightweight ingress-only routing
 
 To use an existing Gateway:
@@ -418,6 +421,8 @@ The install script generates self-signed certificates automatically. The server 
 OCPP_TLS_HOSTS=ocpp.example.com OCPP_TLS_IPS=203.0.113.10 ./scripts/install.sh
 ```
 
+A second run keeps the certificate and its CA, so stations and Local Controllers that trust the CA stay connected. A run with `OCPP_TLS_HOSTS` or `OCPP_TLS_IPS` creates a new CA and certificate: install the new CA on the stations and controllers afterwards.
+
 Check the names with `kubectl get secret evtivity-ocpp-tls -n evtivity -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -text`.
 
 To use your own certificates:
@@ -435,10 +440,10 @@ The Secret must contain `tls.crt`, `tls.key`, and `ca.crt`.
 
 When Istio is selected:
 
-- **PeerAuthentication**: Enforces mTLS between all pods
+- **PeerAuthentication**: Requires mTLS between pods with an Istio sidecar
 - **AuthorizationPolicy**: Each service only accepts traffic from the Istio gateway
 
-OCPP TLS port (8443) is excluded from the sidecar so stations connect with their own TLS.
+Both apply only to pods with an Istio sidecar. The install script does not add the sidecar, so by default the traffic between the services inside the cluster is neither encrypted nor restricted. Limit it with NetworkPolicies of your cluster where you need that.
 
 ```yaml
 istio:

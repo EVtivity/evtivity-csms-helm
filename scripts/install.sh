@@ -9,18 +9,37 @@ generate_secret() {
   openssl rand -base64 32 | tr -d '/+=' | cut -c1-32
 }
 
-POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(generate_secret)}"
-REDIS_PASSWORD="${REDIS_PASSWORD:-$(generate_secret)}"
-JWT_SECRET="${JWT_SECRET:-$(generate_secret)}"
-SETTINGS_ENCRYPTION_KEY="${SETTINGS_ENCRYPTION_KEY:-$(generate_secret)}"
-ADMIN_PASSWORD="${ADMIN_PASSWORD:-$(generate_secret)}"
-GRAFANA_ADMIN_PASSWORD="${GRAFANA_ADMIN_PASSWORD:-$(generate_secret)}"
+# A value of an earlier install, else a new one: a second run must keep the settings key, which the
+# stored credentials need, and the password the database volume was created with.
+stored_or_new() {
+  local value
+  value="$(kubectl get secret "$1" --namespace "$NAMESPACE" -o "jsonpath={.data.$2}" 2>/dev/null | base64 --decode 2>/dev/null || true)"
+  if [ -n "$value" ]; then printf '%s' "$value"; else generate_secret; fi
+}
 
-POSTGRES_HOST="${POSTGRES_HOST:-${RELEASE}-postgresql}"
+# Runs an install step without its output and shows the output when the step fails.
+quiet() {
+  local log="$WORK_DIR/step.log"
+  if ! "$@" > "$log" 2>&1; then
+    echo "" >&2
+    echo "Error: this step failed: $1 $2 ${3:-}" >&2
+    tail -n 30 "$log" >&2
+    exit 1
+  fi
+}
+
+POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-}"
+REDIS_PASSWORD="${REDIS_PASSWORD:-$(generate_secret)}"
+JWT_SECRET="${JWT_SECRET:-$(stored_or_new "${RELEASE}-secrets" JWT_SECRET)}"
+SETTINGS_ENCRYPTION_KEY="${SETTINGS_ENCRYPTION_KEY:-$(stored_or_new "${RELEASE}-secrets" SETTINGS_ENCRYPTION_KEY)}"
+ADMIN_PASSWORD="${ADMIN_PASSWORD:-$(generate_secret)}"
+GRAFANA_ADMIN_PASSWORD="${GRAFANA_ADMIN_PASSWORD:-$(stored_or_new "${RELEASE}-grafana" admin-password)}"
+
+POSTGRES_HOST="${POSTGRES_HOST:-}"
 POSTGRES_PORT="${POSTGRES_PORT:-5432}"
 POSTGRES_DB="${POSTGRES_DB:-evtivity}"
 POSTGRES_USER="${POSTGRES_USER:-evtivity}"
-REDIS_HOST="${REDIS_HOST:-${RELEASE}-redis-master}"
+REDIS_HOST="${REDIS_HOST:-}"
 REDIS_PORT="${REDIS_PORT:-6379}"
 
 # Bitnami chart versions of the bundled PostgreSQL and Redis, tested with this
@@ -31,8 +50,6 @@ REDIS_PORT="${REDIS_PORT:-6379}"
 # directory") when auth.acl.users is set.
 POSTGRES_CHART_VERSION="${POSTGRES_CHART_VERSION:-18.12.4}"
 REDIS_CHART_VERSION="${REDIS_CHART_VERSION:-25.5.3}"
-
-DATABASE_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}"
 
 # Each service connects to Redis as its own ACL user. Users, keys, channels and
 # commands are in redis/acl-rules.conf. REDIS_PASSWORD stays the password of the
@@ -92,7 +109,7 @@ echo ""
 
 # --- Select Gateway Implementation ---
 echo "Select gateway implementation:"
-echo "  1) Istio - service mesh with mTLS and authorization policies (recommended)"
+echo "  1) Istio - gateway of the Istio service mesh (recommended)"
 echo "  2) Envoy Gateway - lightweight ingress-only routing"
 echo ""
 read -r -p "Choice [1]: " GATEWAY_CHOICE
@@ -114,11 +131,20 @@ case "$GATEWAY_CHOICE" in
 esac
 
 # --- Install bundled PostgreSQL and Redis? ---
-read -r -p "Install bundled PostgreSQL? (y/n) [y]: " INSTALL_POSTGRES
-INSTALL_POSTGRES="${INSTALL_POSTGRES:-y}"
+# A host set in the environment names an external server, so there is nothing to ask.
+if [ -n "$POSTGRES_HOST" ]; then
+  INSTALL_POSTGRES=n
+else
+  read -r -p "Install bundled PostgreSQL? (y/n) [y]: " INSTALL_POSTGRES
+  INSTALL_POSTGRES="${INSTALL_POSTGRES:-y}"
+fi
 
-read -r -p "Install bundled Redis? (y/n) [y]: " INSTALL_REDIS
-INSTALL_REDIS="${INSTALL_REDIS:-y}"
+if [ -n "$REDIS_HOST" ]; then
+  INSTALL_REDIS=n
+else
+  read -r -p "Install bundled Redis? (y/n) [y]: " INSTALL_REDIS
+  INSTALL_REDIS="${INSTALL_REDIS:-y}"
+fi
 
 # --- Credential rotation (opt in) ---
 # CREDENTIAL_ROTATION=true turns on the rotation CronJob (README, "Credential
@@ -166,23 +192,53 @@ if [ "$INSTALL_MONITORING" = "y" ]; then
   fi
 fi
 
-if [ "$INSTALL_POSTGRES" != "y" ] && [ -z "$POSTGRES_HOST" ]; then
+# Connection details of external servers. A host set in the environment skips the questions.
+if [ "$INSTALL_POSTGRES" = "y" ]; then
+  POSTGRES_HOST="${RELEASE}-postgresql"
+  POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(stored_or_new "${RELEASE}-postgresql" password)}"
+elif [ -z "$POSTGRES_HOST" ]; then
   read -r -p "PostgreSQL host: " POSTGRES_HOST
-  read -r -p "PostgreSQL port [5432]: " POSTGRES_PORT
-  POSTGRES_PORT="${POSTGRES_PORT:-5432}"
-  read -r -p "PostgreSQL database [evtivity]: " POSTGRES_DB
-  POSTGRES_DB="${POSTGRES_DB:-evtivity}"
-  read -r -p "PostgreSQL user [evtivity]: " POSTGRES_USER
-  POSTGRES_USER="${POSTGRES_USER:-evtivity}"
-  read -r -s -p "PostgreSQL password: " POSTGRES_PASSWORD
+  read -r -p "PostgreSQL port [$POSTGRES_PORT]: " answer
+  POSTGRES_PORT="${answer:-$POSTGRES_PORT}"
+  read -r -p "PostgreSQL database [$POSTGRES_DB]: " answer
+  POSTGRES_DB="${answer:-$POSTGRES_DB}"
+  read -r -p "PostgreSQL user [$POSTGRES_USER]: " answer
+  POSTGRES_USER="${answer:-$POSTGRES_USER}"
+fi
+if [ -z "$POSTGRES_PASSWORD" ]; then
+  read -r -s -p "Password of PostgreSQL user '$POSTGRES_USER': " POSTGRES_PASSWORD
   echo ""
-  DATABASE_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}"
+fi
+DATABASE_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}"
+
+if [ "$INSTALL_REDIS" = "y" ]; then
+  REDIS_HOST="${RELEASE}-redis-master"
+elif [ -z "$REDIS_HOST" ]; then
+  read -r -p "Redis host: " REDIS_HOST
+  read -r -p "Redis port [$REDIS_PORT]: " answer
+  REDIS_PORT="${answer:-$REDIS_PORT}"
 fi
 
-if [ "$INSTALL_REDIS" != "y" ] && [ -z "$REDIS_HOST" ]; then
-  read -r -p "Redis host: " REDIS_HOST
-  read -r -p "Redis port [6379]: " REDIS_PORT
-  REDIS_PORT="${REDIS_PORT:-6379}"
+if [ -z "$POSTGRES_HOST" ] || [ -z "$REDIS_HOST" ]; then
+  echo "Error: an external PostgreSQL and Redis each need a host name."
+  exit 1
+fi
+
+# The password becomes part of a URL and of a Helm --set value.
+case "$POSTGRES_PASSWORD" in
+  "" | *[!A-Za-z0-9._~%-]*)
+    echo "Error: the PostgreSQL password may hold only letters, digits and . _ ~ -"
+    echo "Write any other character percent-encoded, for example %40 for @."
+    exit 1
+    ;;
+esac
+
+# The chart refuses shorter keys on a new install. An existing release keeps the keys it has.
+if { [ "${#JWT_SECRET}" -lt 32 ] || [ "${#SETTINGS_ENCRYPTION_KEY}" -lt 32 ]; } &&
+  ! helm status "$RELEASE" --namespace "$NAMESPACE" > /dev/null 2>&1; then
+  echo "Error: JWT_SECRET and SETTINGS_ENCRYPTION_KEY need at least 32 characters each."
+  echo "Create one with: openssl rand -hex 32"
+  exit 1
 fi
 
 # --- Names for the OCPP TLS server certificate ---
@@ -192,6 +248,12 @@ fi
 #   host(s) in values.yaml.
 # OCPP_TLS_IPS: comma-separated IP addresses (e.g. the TLS LoadBalancer IP).
 # The in-cluster OCPP Service names (used by the simulator) are always added.
+# With neither set, a second run keeps the certificate of the first one.
+KEEP_OCPP_TLS=false
+if [ -z "${OCPP_TLS_HOSTS:-}${OCPP_TLS_IPS:-}" ] &&
+  kubectl get secret "${RELEASE}-ocpp-tls" "${RELEASE}-css-tls" --namespace "$NAMESPACE" > /dev/null 2>&1; then
+  KEEP_OCPP_TLS=true
+fi
 if [ -z "${OCPP_TLS_HOSTS:-}" ]; then
   OCPP_TLS_HOSTS="$(awk '
     /^[^[:space:]#]/ { in_gw = ($0 ~ /^gatewayAPI:/) }
@@ -222,7 +284,7 @@ for ip in $(echo "$OCPP_TLS_IPS" | tr ',' ' '); do
   fi
   add_san "IP:$ip"
 done
-echo "OCPP TLS certificate names: $OCPP_SAN"
+[ "$KEEP_OCPP_TLS" = "true" ] || echo "OCPP TLS certificate names: $OCPP_SAN"
 
 # --- Redis ACL users: one per service (redis/acl-rules.conf) ---
 # Bundled Redis: passwords are generated unless REDIS_<USER>_PASSWORD is set.
@@ -244,21 +306,19 @@ echo ""
 
 if [ "$GATEWAY_CLASS" = "istio" ]; then
   # --- Install Istio ---
-  if ! helm list -n istio-system 2>/dev/null | grep -q "istiod"; then
+  # Installed with Helm or with istioctl, which leaves no Helm release, also under a revision name.
+  if [ -z "$(kubectl get deployment -l app=istiod --namespace istio-system -o name 2>/dev/null)" ]; then
     echo "Installing Istio..."
-    helm repo add istio https://istio-release.storage.googleapis.com/charts
-    helm repo update istio
+    ISTIO_CHARTS="https://blob.istio.io/istio-release/charts"
 
-    helm install istio-base istio/base \
+    quiet helm install istio-base base --repo "$ISTIO_CHARTS" \
       --namespace istio-system \
       --create-namespace \
-      --wait --timeout 5m \
-      > /dev/null 2>&1
+      --wait --timeout 5m
 
-    helm install istiod istio/istiod \
+    quiet helm install istiod istiod --repo "$ISTIO_CHARTS" \
       --namespace istio-system \
-      --wait --timeout 5m \
-      > /dev/null 2>&1
+      --wait --timeout 5m
 
     echo "Istio ready."
   else
@@ -268,12 +328,11 @@ else
   # --- Install Envoy Gateway ---
   if ! helm list -A 2>/dev/null | grep -q "eg "; then
     echo "Installing Envoy Gateway..."
-    helm install eg oci://docker.io/envoyproxy/gateway-helm \
+    quiet helm install eg oci://docker.io/envoyproxy/gateway-helm \
       --version v1.3.2 \
       --namespace envoy-gateway-system \
       --create-namespace \
-      --wait --timeout 5m \
-      > /dev/null 2>&1
+      --wait --timeout 5m
     echo "Envoy Gateway ready."
   else
     echo "Envoy Gateway already installed."
@@ -283,15 +342,30 @@ fi
 # Ensure Gateway API CRDs are present
 if ! kubectl get crd gateways.gateway.networking.k8s.io >/dev/null 2>&1; then
   echo "Installing Gateway API CRDs..."
-  kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/standard-install.yaml > /dev/null 2>&1
+  quiet kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/standard-install.yaml
   echo "Gateway API CRDs ready."
 fi
+
+# The Envoy Gateway chart creates no GatewayClass, and without one the Gateway gets no address.
+if [ "$GATEWAY_CLASS" = "eg" ] && ! kubectl get gatewayclass eg > /dev/null 2>&1; then
+  kubectl apply -f - > /dev/null <<EOF
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: eg
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+EOF
+fi
+
+# The Secrets below need the namespace, also with external databases, where no Helm step made it yet.
+kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f - > /dev/null
 
 # --- Install PostgreSQL ---
 if [ "$INSTALL_POSTGRES" = "y" ]; then
   echo "Installing PostgreSQL..."
   helm repo add bitnami https://charts.bitnami.com/bitnami &>/dev/null || true
-  helm upgrade --install "${RELEASE}-postgresql" bitnami/postgresql \
+  quiet helm upgrade --install "${RELEASE}-postgresql" bitnami/postgresql \
     --version "$POSTGRES_CHART_VERSION" \
     --namespace "$NAMESPACE" \
     --create-namespace \
@@ -299,8 +373,7 @@ if [ "$INSTALL_POSTGRES" = "y" ]; then
     --set auth.username="$POSTGRES_USER" \
     --set auth.password="$POSTGRES_PASSWORD" \
     --set auth.database="$POSTGRES_DB" \
-    --set "primary.initdb.scripts.grant-schema\\.sql=GRANT CREATE ON DATABASE $POSTGRES_DB TO $POSTGRES_USER;" \
-    > /dev/null 2>&1
+    --set "primary.initdb.scripts.grant-schema\\.sql=GRANT CREATE ON DATABASE $POSTGRES_DB TO $POSTGRES_USER;"
   echo "PostgreSQL ready."
 else
   echo "Skipping bundled PostgreSQL (using $POSTGRES_HOST:$POSTGRES_PORT)."
@@ -309,7 +382,6 @@ fi
 # --- Redis TLS certificate (bundled Redis, REDIS_TLS=true) ---
 REDIS_TLS_ARGS=()
 if [ "$REDIS_TLS" = "true" ] && [ "$INSTALL_REDIS" = "y" ]; then
-  kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f - > /dev/null
   REDIS_TLS_DNS=(
     "${RELEASE}-redis-master"
     "${RELEASE}-redis-master.${NAMESPACE}"
@@ -392,7 +464,7 @@ if [ "$INSTALL_REDIS" = "y" ]; then
   # Secret with lookup, which renders the users without a password under
   # helm template or Argo CD.
   (umask 077 && redis_acl_values > "$WORK_DIR/redis-acl.yaml")
-  helm upgrade --install "${RELEASE}-redis" bitnami/redis \
+  quiet helm upgrade --install "${RELEASE}-redis" bitnami/redis \
     --version "$REDIS_CHART_VERSION" \
     --namespace "$NAMESPACE" \
     --create-namespace \
@@ -401,8 +473,7 @@ if [ "$INSTALL_REDIS" = "y" ]; then
     --set auth.password="$REDIS_PASSWORD" \
     --set replica.replicaCount=0 \
     -f "$WORK_DIR/redis-acl.yaml" \
-    ${REDIS_TLS_ARGS[@]+"${REDIS_TLS_ARGS[@]}"} \
-    > /dev/null 2>&1
+    ${REDIS_TLS_ARGS[@]+"${REDIS_TLS_ARGS[@]}"}
   echo "Redis ready."
 else
   echo "Skipping bundled Redis (using $REDIS_HOST:$REDIS_PORT)."
@@ -414,6 +485,10 @@ CSS_TLS_SECRET="${RELEASE}-css-tls"
 CERT_DIR="$WORK_DIR/certs"
 mkdir -p "$CERT_DIR"
 
+# Stations and Local Controllers trust the CA of the first run: a new one would shut them out.
+if [ "$KEEP_OCPP_TLS" = "true" ]; then
+  echo "OCPP TLS certificate exists ($OCPP_TLS_SECRET), keeping it."
+else
 echo "Generating OCPP mTLS certificates..."
 
 # CA
@@ -446,22 +521,21 @@ openssl x509 -req -in "$CERT_DIR/client.csr" \
 
 # Delete existing secrets if present, then create fresh
 kubectl delete secret "$OCPP_TLS_SECRET" --namespace "$NAMESPACE" --ignore-not-found > /dev/null 2>&1
-kubectl create secret generic "$OCPP_TLS_SECRET" \
+quiet kubectl create secret generic "$OCPP_TLS_SECRET" \
   --namespace "$NAMESPACE" \
   --from-file=tls.crt="$CERT_DIR/tls.crt" \
   --from-file=tls.key="$CERT_DIR/tls.key" \
-  --from-file=ca.crt="$CERT_DIR/ca.pem" \
-  > /dev/null 2>&1
+  --from-file=ca.crt="$CERT_DIR/ca.pem"
 
 kubectl delete secret "$CSS_TLS_SECRET" --namespace "$NAMESPACE" --ignore-not-found > /dev/null 2>&1
-kubectl create secret generic "$CSS_TLS_SECRET" \
+quiet kubectl create secret generic "$CSS_TLS_SECRET" \
   --namespace "$NAMESPACE" \
   --from-file=client.pem="$CERT_DIR/client.pem" \
   --from-file=client-key.pem="$CERT_DIR/client-key.pem" \
-  --from-file=ca.pem="$CERT_DIR/ca.pem" \
-  > /dev/null 2>&1
+  --from-file=ca.pem="$CERT_DIR/ca.pem"
 
 echo "OCPP mTLS and CSS client certificates ready."
+fi
 
 # --- Credential rotation values ---
 # Bitnami Redis rebuilds its ACL file at start from the Secret <release>-redis-acl
@@ -487,6 +561,18 @@ fi
 
 # --- Install EVtivity CSMS ---
 echo "Installing EVtivity CSMS..."
+# The admin user comes from a hook that runs on an install only. After a first install that failed,
+# a second run would count as an upgrade and end without an admin user: remove the failed release,
+# so this run installs again. The database, the passwords and the keys above stay.
+INSTALLED=false
+if history="$(helm history "$RELEASE" --namespace "$NAMESPACE" 2>/dev/null)"; then
+  if printf '%s\n' "$history" | grep -Eq '[[:space:]](deployed|superseded)[[:space:]]'; then
+    INSTALLED=true
+  else
+    echo "Removing the first install, which did not finish..."
+    quiet helm uninstall "$RELEASE" --namespace "$NAMESPACE" --wait
+  fi
+fi
 # --wait: the migration is a pre-install hook, so the pods start on a migrated
 # schema. It also waits for the ocpp-tls LoadBalancer address: a cluster without
 # a load balancer provider (kind, minikube without metallb or tunnel) needs one,
@@ -494,6 +580,9 @@ echo "Installing EVtivity CSMS..."
 CSMS_WAIT_ARGS=(--wait --timeout "${CSMS_WAIT_TIMEOUT:-15m}")
 if [ "${CSMS_WAIT:-true}" = "false" ]; then
   CSMS_WAIT_ARGS=()
+elif kubectl config current-context 2>/dev/null | grep -q minikube; then
+  echo "On minikube, run 'minikube tunnel' in another terminal now and keep it open:"
+  echo "this step waits until the OCPP TLS LoadBalancer has an address."
 fi
 helm upgrade --install "$RELEASE" "$CHART_DIR" \
   --namespace "$NAMESPACE" \
@@ -533,7 +622,11 @@ helm upgrade --install "$RELEASE" "$CHART_DIR" \
   ${ROTATION_ARGS[@]+"${ROTATION_ARGS[@]}"}
 echo "EVtivity CSMS ready."
 echo "Admin email: admin@evtivity.local"
-echo "Admin password: $ADMIN_PASSWORD (must be changed on first login)"
+if [ "$INSTALLED" = "true" ]; then
+  echo "Admin password: unchanged"
+else
+  echo "Admin password: $ADMIN_PASSWORD (must be changed on first login)"
+fi
 if [ "$MONITORING_ENABLED" = "true" ]; then echo "Grafana admin password: $GRAFANA_ADMIN_PASSWORD"; fi
 
 echo ""
