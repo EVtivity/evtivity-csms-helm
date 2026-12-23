@@ -526,4 +526,4 @@ api:
 
 ## License
 
-Copyright (c) 2025-2026 EVtivity. All rights reserved. See [LICENSE.md](LICENSE.md) for full terms.
+Copyright (c) 2025-2027 EVtivity. All rights reserved. See [LICENSE.md](LICENSE.md) for full terms.
