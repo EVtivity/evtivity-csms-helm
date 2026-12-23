@@ -502,7 +502,7 @@ Both use the same list of connections:
 
 `istio.mesh: ambient` uses the [ambient mode](https://istio.io/latest/docs/ambient/overview/) of Istio: one proxy per node (`ztunnel`) encrypts the traffic, and the pods stay as they are. The cluster needs istiod with the ambient profile, the Istio CNI plugin and ztunnel. On a cluster without Istio the script installs all of them (`ISTIO_VERSION`, default 1.32.2) and sets the platform value for minikube, GKE, k3s, k3d and MicroK8s (`ISTIO_PLATFORM` overrides it). See the [platform requirements of Istio](https://istio.io/latest/docs/ambient/install/platform-prerequisites/) for EKS, OpenShift and Cilium.
 
-With the option on, every component runs under a service account of its own, `<release>-<component>`. Move image pull secrets or cloud permissions that you attached to the service account `default` to these accounts first.
+With the option on, every component runs under a service account of its own, `<release>-<component>`. Move image pull secrets or cloud permissions that you attached to the service account `default` to these accounts first. The pods keep these accounts when you turn the encryption off again, and the accounts stay in the namespace. `scripts/uninstall.sh` deletes them.
 
 ##### Turn It On or Off
 

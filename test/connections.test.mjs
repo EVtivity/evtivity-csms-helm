@@ -191,7 +191,9 @@ test('every pod joins the mesh with an account of its own, and no selector chang
       assert.equal(account.metadata.annotations['helm.sh/hook'], d.metadata.annotations['helm.sh/hook']);
       assert.ok(Number(account.metadata.annotations['helm.sh/hook-weight']) < Number(d.metadata.annotations['helm.sh/hook-weight']));
     } else {
-      assert.equal(account.metadata.annotations, undefined);
+      // Accounts of the mesh outlive it: a Deployment keeps their name after Helm removed it.
+      const own = ['t-alloy', 't-credential-rotation'].includes(d.metadata.name);
+      assert.equal(account.metadata.annotations?.['helm.sh/resource-policy'], own ? undefined : 'keep', d.metadata.name);
     }
   }
   const withToken = all.filter(([, t]) => t.spec.automountServiceAccountToken).map(([d]) => d.metadata.name);

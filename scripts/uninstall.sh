@@ -21,6 +21,9 @@ kubectl delete secret "${RELEASE}-css-tls" "${RELEASE}-ocpp-tls" "${RELEASE}-red
 # Created by the credential rotation hook, not by Helm, so uninstall keeps it.
 kubectl delete secret "${RELEASE}-credentials" -n "$NAMESPACE" --ignore-not-found 2>/dev/null || true
 
+# The accounts of istio.mesh=ambient, which Helm keeps.
+kubectl delete serviceaccount -l "app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/part-of=evtivity-csms" -n "$NAMESPACE" 2>/dev/null || true
+
 echo ""
 echo "Uninstalled all releases from $NAMESPACE."
 echo "Istio or Envoy Gateway stays, because other applications may use it. To remove an Istio that install.sh installed:"
