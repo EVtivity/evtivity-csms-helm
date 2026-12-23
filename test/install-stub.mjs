@@ -7,21 +7,23 @@ import { join } from 'node:path';
 import { after } from 'node:test';
 
 export const script = new URL('../scripts/install.sh', import.meta.url).pathname;
+const helmValues = new URL('stub-helm-values.mjs', import.meta.url).pathname;
 // Commands that change the cluster.
 export const CHANGES = /install|apply|create/;
 export const dirs = [];
 after(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
 // The questions with an answer of their own test are answered here; undefined asks them.
-const ANSWERED = { KEEP_SETTINGS: 'false', ENCRYPT_TRAFFIC: 'false', NETWORK_POLICY: 'false' };
+const ANSWERED = { KEEP_SETTINGS: 'false', DOMAIN: 'evtivity.local', ENCRYPT_TRAFFIC: 'false', NETWORK_POLICY: 'false' };
 export const ASKED = { ENCRYPT_TRAFFIC: undefined, NETWORK_POLICY: undefined };
 export const AMBIENT_ISTIO = { STUB_ISTIOD: 'deployment/istiod', STUB_AMBIENT_ENV: 'true', STUB_CNI: 'x', STUB_ZTUNNEL: 'x' };
 
 /**
- * What the stub cluster holds, one file per entry. The stub helm changes it as the real one would,
+ * What the stub cluster holds, one file per entry. "values" are the values of the user as JSON, which
+ * the real defaults of the chart complete, or "none" for the short list of the stub. The stub helm changes it as the real one would,
  * so a test can stop a run halfway and start the next one on the result.
  */
-export const RUNNING = { history: 'deployed', mesh: 'none', mode: 'none', stored: 'none', policies: 'false', rotation: 'false', postgresql: 'none', redis: 'none', memory: '192Mi', tls: 'false', listener: 'HTTP', oldpods: '0', scheme: 'redis', options: '', secret: 'evtivity-secrets', gateway: 'true', certificate: 'evtivity-ocpp-tls' };
+export const RUNNING = { history: 'deployed', mesh: 'none', mode: 'none', stored: 'none', policies: 'false', rotation: 'false', postgresql: 'none', redis: 'none', memory: '192Mi', tls: 'false', listener: 'HTTP', oldpods: '0', scheme: 'redis', options: '', secret: 'evtivity-secrets', gateway: 'true', certificate: 'evtivity-ocpp-tls', values: 'none' };
 export const FRESH = { ...RUNNING, history: 'none', memory: 'none' };
 export const ENCRYPTED = { ...RUNNING, mesh: 'ambient', mode: 'STRICT', stored: 'ambient', postgresql: 'ambient', redis: 'ambient', memory: '768Mi' };
 
@@ -33,11 +35,26 @@ installed() { [ "$(has history)" != none ]; }
 if [ "$tool $*" = "$STUB_UNREADABLE" ]; then echo "the cluster said no" >&2; exit 1; fi
 case "$tool $*" in
   *"$STUB_FAIL"*) echo "the cluster said no"; exit 1 ;;
+  "kubectl get crd certificates.cert-manager.io"*) echo "\${STUB_CERT_MANAGER-crd}" ;;
   "kubectl get crd"*) echo crd ;;
-  "kubectl get gateways.gateway"*) echo "$STUB_PROTOCOLS" ;;
+  "kubectl get gateways.gateway"*spec*) echo "$STUB_PROTOCOLS" ;;
   "kubectl get secret evtivity-ocpp-tls evtivity-css-tls evtivity-redis-tls"*)
     ! installed || printf 'secret/evtivity-ocpp-tls\\nsecret/evtivity-css-tls\\nsecret/evtivity-redis-tls\\n' ;;
   "kubectl get secret evtivity-ocpp-tls --namespace"*) printf '%s' "$STUB_CERTIFICATE" ;;
+  "kubectl get secret $STUB_TLS_SECRET --namespace"*"jsonpath={.data}"*)
+    [ -z "$STUB_TLS_CRT" ] || printf '{"tls.crt":"%s","tls.key":"%s"}' "$STUB_TLS_CRT" "$STUB_TLS_KEY" ;;
+  "kubectl get secret $STUB_TLS_SECRET --namespace"*"-o name"*) [ -z "$STUB_TLS_CRT" ] || echo secret ;;
+  "kubectl get secret $STUB_TLS_SECRET --namespace"*tls*crt*) printf '%s' "$STUB_TLS_CRT" ;;
+  "kubectl get clusterissuer.cert-manager.io letsencrypt "* | "kubectl get issuer.cert-manager.io letsencrypt "*) echo issuer ;;
+  "kubectl get certificates.cert-manager.io"*"-o name"*) echo "$STUB_REQUESTED" ;;
+  "kubectl wait --for=condition=Ready certificate"*) [ -z "$STUB_PENDING" ] || exit 1 ;;
+  "kubectl get pods --namespace evtivity -l gateway.networking"* | "kubectl get pods --namespace envoy-gateway-system"*) printf '%s' "$STUB_GATEWAY_POD" ;;
+  "kubectl get pods --namespace kube-system -l k8s-app=kube-dns"*) printf '%s' "\${STUB_DNS_POD-10.244.0.3}" ;;
+  "kubectl get configmap kubeadm-config"*) printf 'networking:\\n  podSubnet: %s\\n' "\${STUB_POD_SUBNET-10.244.0.0/16}" ;;
+  "kubectl get gateways.gateway"*status*) printf '%s' "$STUB_ADDRESS" ;;
+  "kubectl get service evtivity-ocpp-tls"*) printf '%s' "$STUB_TLS_ADDRESS" ;;
+  "kubectl get service --namespace evtivity -l gateway.networking"*) printf evtivity-istio ;;
+  "kubectl port-forward"*) printf 'Forwarding from 127.0.0.1:1080 -> 80\\nForwarding from 127.0.0.1:1443 -> 443\\n'; exec /bin/sleep 3 ;;
   "kubectl get secret evtivity-credentials"*rotation-phase*) printf '%s' "$STUB_PHASE" ;;
   "kubectl get secret"*jsonpath=*)
     installed || exit 0
@@ -83,6 +100,7 @@ case "$tool $*" in
   "kubectl create secret generic"*)
     for arg in "$@"; do case "$arg" in --from-file=*) f="\${arg#--from-file=}"; cp "\${f#*=}" "$STUB_DIR/$4-\${f%%=*}" ;; esac; done ;;
   "helm repo add"*) env | grep '^HELM_REPOSITORY' >> "$STUB_DIR/calls" ;;
+  "helm list"*) echo "$STUB_RELEASES" ;;
   "helm version"*) printf '%s' "\${STUB_HELM:-v3.14.0}" ;;
   "helm status"*) installed || exit 1 ;;
   "helm history"*)
@@ -90,7 +108,9 @@ case "$tool $*" in
     printf 'REVISION\\tUPDATED\\tSTATUS\\tCHART\\n1\\tWed Dec 23\\t%s\\tevtivity-csms\\n' "$(has history)" ;;
   "helm uninstall evtivity "*) echo none > "$STUB_DIR/history" ;;
   "helm get values evtivity-redis"*) printf 'password: %s\\n' "\${STUB_REDIS_VALUES:-stored-REDIS_URL_API}" ;;
-  "helm get values"*)
+  "helm get values evtivity "*)
+    if [ "$(has values)" != none ]; then node "$STUB_HELM_VALUES" get "$STUB_DIR" "$*"; exit 0; fi
+    case "$*" in *--all*) ;; *) echo '{}'; exit 0 ;; esac
     printf '{"css":{"env":{"mode":"standby"}},"dependencies":{"postgresHost":"%s","postgresPort":5432,"redisHost":"%s","redisPort":6379},"gatewayAPI":{"gateway":{"annotations":{},"create":%s,"listeners":[{"port":1,"protocol":"%s"}]}},"istio":{"enabled":true,"mesh":"%s","peerAuthentication":{"mode":"STRICT"}},"ocpp":{"tls":{"certSecret":"%s","enabled":true,"port":8443}},"redisTls":{"caKey":"ca.crt","caSecret":"evtivity-redis-tls","enabled":%s},"secrets":{"create":true,"databaseUrl":"","existingSecret":"%s","redisUrls":{}}}\\n' \\
       "\${STUB_POSTGRES:-evtivity-postgresql}" "\${STUB_REDIS:-evtivity-redis-master}" "$(has gateway)" "$(has listener)" "$(has stored)" "$(has certificate)" "$(has tls)" "$(has secret | sed 's/^evtivity-secrets$//')" ;;
   "helm upgrade --install evtivity-postgresql"* | "helm upgrade --install evtivity-redis"*)
@@ -110,7 +130,26 @@ case "$tool $*" in
     esac; done
     has stored > "$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/mesh"
     if [ "$(has mesh)" = ambient ]; then echo "$mode" > "$STUB_DIR/mode"; else echo none > "$STUB_DIR/mode"; fi
+    if [ "$2" = evtivity ] || [ "$3" = evtivity ]; then
+      for arg in "$@"; do case "$arg" in */domain.yaml) cp "$arg" "$STUB_DIR/domain.yaml" ;; esac; done
+      [ "$(has values)" = none ] || node "$STUB_HELM_VALUES" upgrade "$STUB_DIR" "$*"
+    fi
+    case "$*" in *"$STUB_FAIL_LATE"*) echo "the cluster said no" >&2; exit 1 ;; esac
     echo deployed > "$STUB_DIR/history" ;;
+esac
+`;
+
+// curl answers as a gateway that does what the installed values say.
+const CURL = `#!/bin/sh
+echo "curl $*" >> "$STUB_DIR/calls"
+host=$(echo "$*" | sed -n 's/.*-H Host: \\([^ ]*\\) .*/\\1/p')
+case "$*" in
+  *auth/refresh*)
+    [ -z "$STUB_NO_API" ] || { printf 'HTTP/1.1 503 x\\r\\n'; exit 0; }
+    printf 'HTTP/1.1 401 Unauthorized\\r\\nset-cookie: csms_refresh=; Path=/; HttpOnly%s\\r\\n' "\${STUB_SECURE-; Secure}" ;;
+  *)
+    [ -z "$STUB_HTTP" ] || { printf '%s' "$STUB_HTTP"; exit 0; }
+    if grep -q "ocppHttpHosts:.*\\"$host\\"" "$STUB_DIR/domain.yaml" 2>/dev/null; then printf '426 '; else printf '301 https://%s/' "$host"; fi ;;
 esac
 `;
 
@@ -120,15 +159,16 @@ function prepare(env, cluster, failOn) {
   dirs.push(dir);
   writeFileSync(join(dir, 'calls'), '');
   for (const [name, value] of Object.entries(cluster)) writeFileSync(join(dir, name), `${value}\n`);
-  // The real openssl, with its calls written down. Waiting costs no time.
-  const openssl = `#!/bin/sh\necho "openssl $*" >> "${dir}/calls"\nPATH="\${PATH#*:}" exec openssl "$@"\n`;
-  for (const [name, text] of [['helm', STUB], ['kubectl', STUB], ['openssl', openssl], ['sleep', '#!/bin/sh\n']]) {
+  // The real openssl, with its calls written down. Waiting costs next to no time.
+  // s_client gets the certificate of the Secret, as from a gateway that presents it.
+  const openssl = `#!/bin/sh\necho "openssl $*" >> "${dir}/calls"\nif [ "$1" = s_client ]; then printf '%s' "\${STUB_PRESENTED:-$STUB_TLS_CRT}" | base64 --decode; exit 0; fi\nPATH="\${PATH#*:}" exec openssl "$@"\n`;
+  for (const [name, text] of [['helm', STUB], ['kubectl', STUB], ['openssl', openssl], ['curl', CURL], ['sleep', '#!/bin/sh\nexec /bin/sleep 0.02\n']]) {
     writeFileSync(join(dir, name), text);
     chmodSync(join(dir, name), 0o755);
   }
   return {
     dir,
-    env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir, STUB_DIR: dir, STUB_FAIL: failOn, STUB_CONTEXT: 'other', ...ANSWERED, ...env },
+    env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir, STUB_DIR: dir, STUB_FAIL: failOn, STUB_FAIL_LATE: 'nothing', STUB_CONTEXT: 'other', STUB_TLS_SECRET: 'none', STUB_HELM_VALUES: helmValues, ...ANSWERED, ...env },
   };
 }
 const inputOf = (answers) => answers.map((answer) => `${answer}\n`).join('');
@@ -158,4 +198,4 @@ export async function installAsync(answers, env = {}, cluster = FRESH) {
   return result({ status, stdout }, at.dir, cluster);
 }
 
-export const KEEP = { ...ASKED, KEEP_SETTINGS: 'true' };
+export const KEEP = { ...ASKED, DOMAIN: undefined, KEEP_SETTINGS: 'true' };

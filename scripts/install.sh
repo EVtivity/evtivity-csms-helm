@@ -6,7 +6,7 @@ NAMESPACE="evtivity"
 CHART_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=SCRIPTDIR/lib.sh
 source "$CHART_DIR/scripts/lib.sh"
-for variable in KEEP_SETTINGS ENCRYPT_TRAFFIC NETWORK_POLICY CREDENTIAL_ROTATION REDIS_TLS CSMS_WAIT; do
+for variable in KEEP_SETTINGS ALLOW_INSECURE_HTTP ENCRYPT_TRAFFIC NETWORK_POLICY CREDENTIAL_ROTATION REDIS_TLS CSMS_WAIT; do
   yes_no_variable "$variable"
 done
 
@@ -35,6 +35,9 @@ quiet() {
   fi
 }
 
+# shellcheck source=SCRIPTDIR/domain.sh
+source "$CHART_DIR/scripts/domain.sh"
+
 # Each service connects to Redis as its own ACL user. Users, keys, channels and
 # commands are in redis/acl-rules.conf. REDIS_PASSWORD stays the password of the
 # Redis default (admin) user, which no service uses.
@@ -43,7 +46,7 @@ REDIS_ACL_USERS="api ocpp ocpi worker css"
 
 # Temporary files (certificates, Redis ACL values with passwords), removed on exit.
 WORK_DIR=$(mktemp -d)
-trap 'rm -rf "$WORK_DIR"' EXIT
+trap 'end_forward; rm -rf "$WORK_DIR"' EXIT
 
 # Own list of Helm repositories: "helm install --repo" fails with "no cached repo found" when a
 # repository of the user has no downloaded index.
@@ -161,6 +164,18 @@ set_wait_args() {
   fi
 }
 
+# old_envoy_gateway <output of helm list>: an installed Envoy Gateway stays, this names an old one.
+old_envoy_gateway() {
+  local version
+  version="$(printf '%s\n' "$1" | sed -n 's/.*gateway-helm-v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -n 1)"
+  case "$version" in
+    1.[0-8] | 1.[0-8].*)
+      echo "NOTE: Envoy Gateway $version is installed and gets no more fixes. This script does not change it, because other"
+      echo "applications may use it. Upgrade it: https://gateway.envoyproxy.io/docs/install/install-helm/"
+      ;;
+  esac
+}
+
 PART_OF="app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/part-of=evtivity-csms"
 
 # --- A working install: upgrade only? ---
@@ -211,7 +226,8 @@ present() { case "$SECRETS_PRESENT" in *" secret/$1 "*) return 0 ;; *) return 1 
 #   REDIS_TLS_ON        true when the services connect with rediss://, whatever redisTls.enabled says
 #   DATABASE_TLS_ON     true when the database URL asks for TLS (sslmode, ssl)
 #   MONITORING_ON, LOGS_ON   true when Grafana, or Loki, is installed
-#   HTTPS_ON            true when the gateway serves HTTPS, or is not the one of this chart
+#   HTTPS_ON            true when the gateway serves HTTPS
+#   OWN_GATEWAY         true when the release uses a Gateway that this chart did not create
 #   CHART_SECRET        the Secret with the keys and URLs: the chart's own, or secrets.existingSecret
 #   MESH_STORED, POSTGRES_HOST_STORED, REDIS_HOST_STORED, REDIS_CA_STORED, OCPP_CERT_STORED   values
 read_state() {
@@ -230,9 +246,11 @@ read_state() {
   read_cluster kubectl get gateways.gateway.networking.k8s.io "$RELEASE" --namespace "$NAMESPACE" --ignore-not-found \
     -o 'jsonpath={.spec.listeners[*].protocol}'
   protocols="$FOUND"
-  HTTPS_ON=false
-  if printf '%s' "$STORED_VALUES" | grep -Eq '"protocol":"(HTTPS|TLS)"|"gateway":\{("annotations":\{[^}]*\},)?"create":false' ||
-    printf '%s' "$protocols" | grep -Eq 'HTTPS|TLS'; then HTTPS_ON=true; fi
+  HTTPS_ON=false OWN_GATEWAY=false
+  if printf '%s' "$STORED_VALUES" | grep -Eq '"protocol":"(HTTPS|TLS)"' || printf '%s' "$protocols" | grep -Eq 'HTTPS|TLS'; then HTTPS_ON=true; fi
+  if printf '%s' "$STORED_VALUES" | grep -Eq '"gateway":\{("annotations":\{[^}]*\},)?"create":false'; then OWN_GATEWAY=true; fi
+  read_domain_state
+  [ -z "$CERT_NOW" ] || HTTPS_ON=true
   read_cluster kubectl get networkpolicy --namespace "$NAMESPACE" -l "$PART_OF" -o name
   POLICY_ON=false
   [ -z "$FOUND" ] || POLICY_ON=true
@@ -379,7 +397,7 @@ SETUP_VARIABLES="ENCRYPT_TRAFFIC NETWORK_POLICY CREDENTIAL_ROTATION REDIS_TLS RE
   REDIS_TLS_CA_SECRET OCPP_TLS_HOSTS OCPP_TLS_IPS POSTGRES_HOST POSTGRES_PORT POSTGRES_USER POSTGRES_PASSWORD
   POSTGRES_DB REDIS_HOST REDIS_PORT REDIS_PASSWORD REDIS_API_PASSWORD REDIS_OCPP_PASSWORD REDIS_OCPI_PASSWORD
   REDIS_WORKER_PASSWORD REDIS_CSS_PASSWORD JWT_SECRET SETTINGS_ENCRYPTION_KEY GRAFANA_ADMIN_PASSWORD
-  POSTGRES_CHART_VERSION REDIS_CHART_VERSION ISTIO_VERSION ISTIO_PLATFORM"
+  POSTGRES_CHART_VERSION REDIS_CHART_VERSION ISTIO_VERSION ISTIO_PLATFORM ENVOY_GATEWAY_VERSION"
 refuse_other_values() {
   local name
   for name in $SETUP_VARIABLES; do
@@ -403,8 +421,23 @@ if [ "$INSTALLED" = "true" ]; then
     fi
     read_state
     refuse_other_values
-    # Helm takes the values of the last revision that succeeded, so an encryption that was turned on
-    # is named here. This path does not touch the databases, so it cannot move them into the mesh.
+    DOMAIN_ARGS=()
+    if [ "$OWN_GATEWAY" = "true" ]; then
+      ! domain_asked || stop "the installed release uses a Gateway of your own, whose listeners decide the domain and the certificate."
+      keep_hosts
+    elif domain_asked; then
+      refuse_other_lists short
+      resolve_domain false true
+      certificate_for_running_install
+      DOMAIN_ARGS=(-f "$WORK_DIR/domain.yaml")
+    elif [ "$DOMAIN_SET" = "true" ]; then
+      resolve_domain false false
+      DOMAIN_ARGS=(-f "$WORK_DIR/domain.yaml")
+    else
+      keep_hosts
+    fi
+    # Helm takes the values of the last revision that succeeded, so the domain above and an encryption
+    # that was turned on are named here. This path does not touch the databases, so it cannot move them into the mesh.
     STATE_ARGS=()
     ENCRYPTED="$(installed_value ENCRYPT_TRAFFIC)"
     if [ "$ENCRYPTED" = "true" ]; then
@@ -419,22 +452,31 @@ if [ "$INSTALLED" = "true" ]; then
     set_wait_args
     CHANGED=true
     helm upgrade "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" --reset-then-reuse-values \
+      ${DOMAIN_ARGS[@]+"${DOMAIN_ARGS[@]}"} \
       ${STATE_ARGS[@]+"${STATE_ARGS[@]}"} \
       ${CSMS_WAIT_ARGS[@]+"${CSMS_WAIT_ARGS[@]}"}
     echo ""
     echo "EVtivity CSMS upgraded: ${before:-unknown} -> $(installed_version)"
     report_protection "$ENCRYPTED"
+    old_envoy_gateway "$(helm list -n envoy-gateway-system 2>/dev/null || true)"
+    if domain_asked; then
+      OCPP_TLS_SECRET="${OCPP_CERT_STORED:-${RELEASE}-ocpp-tls}"
+      show_addresses
+      if [ "$HOSTS_CHANGED" = "true" ]; then moved_list; fi
+    elif [ "$HAND_WRITTEN" = "true" ] && [ "$OWN_GATEWAY" = "false" ] && [ "$NOW_csms" = "csms.$DEFAULT_DOMAIN" ] && [ "$HTTPS_ON" = "false" ]; then
+      echo "The web addresses end in $DEFAULT_DOMAIN. For a domain of your own with HTTPS: README, \"Your Own Domain\" (DOMAIN=...)."
+    fi
+    if [ "$OWN_GATEWAY" = "false" ] && { [ "$HTTPS_ON" = "true" ] || [ -n "$WEB_CERT" ]; }; then check_https; fi
     exit 0
   fi
   read_state
-  # This script sets an HTTP listener only. An install that serves HTTPS must never fall back to it.
-  if [ "$HTTPS_ON" = "true" ]; then
-    echo "Error: the installed release serves HTTPS or uses a Gateway of your own, and this script would set up"
-    echo "its own gateway with HTTP."
+  if [ "$OWN_GATEWAY" = "true" ]; then
+    echo "Error: the installed release uses a Gateway of your own, and this script would set up its own gateway."
     echo "Run it again and keep all settings, or change single values with helm upgrade --reset-then-reuse-values."
     echo "Nothing was changed."
     exit 1
   fi
+  refuse_other_lists none
   echo "The script sets up everything again: settings that you added outside this script are reset."
   echo ""
 fi
@@ -443,6 +485,14 @@ if [ "$INSTALLED" = "false" ]; then
   MESH_STATE=off POLICY_ON=false ROTATION_ON=false REDIS_TLS_ON=false REDIS_CA_STORED="" DATABASES_INSIDE=false
   DATABASE_TLS_ON=false OCPP_CERT_STORED="" CHART_SECRET="${RELEASE}-secrets" MONITORING_ON=false LOGS_ON=false
   POSTGRES_HOST_STORED="${RELEASE}-postgresql" REDIS_HOST_STORED="${RELEASE}-redis-master"
+  HTTPS_ON=false
+  fresh_domain_state
+  # A first install that failed: its domain is the default of the next run.
+  if [ -n "$HISTORY" ]; then
+    read_cluster helm get values "$RELEASE" --namespace "$NAMESPACE" --all -o json
+    STORED_VALUES="$(printf '%s' "$FOUND" | tr -d '\n')"
+    read_domain_state
+  fi
   read_secrets
 fi
 if [ "$ROTATION_ON" = "true" ]; then
@@ -487,6 +537,10 @@ REDIS_CHART_VERSION="${REDIS_CHART_VERSION:-25.5.3}"
 # Istio version for a cluster without Istio, tested with this chart. Not older than 1.32.2, the
 # first 1.32 release without known vulnerabilities.
 ISTIO_VERSION="${ISTIO_VERSION:-1.32.2}"
+
+# Envoy Gateway version for a cluster without it, tested with this chart. It needs Kubernetes 1.34.
+ENVOY_GATEWAY_VERSION="${ENVOY_GATEWAY_VERSION:-1.10.1}"
+ENVOY_GATEWAY_VERSION="${ENVOY_GATEWAY_VERSION#v}"
 
 # --- Select Gateway Implementation ---
 echo "Select gateway implementation:"
@@ -597,6 +651,10 @@ if [ "$MESH" = "ambient" ] && [ "$ISTIO_INSTALLED" = "true" ]; then
     exit 1
   fi
 fi
+
+# --- Domain and certificate ---
+# DOMAIN, TLS_SECRET or TLS_ISSUER and the variables in scripts/domain.sh skip the questions.
+resolve_domain true true
 
 # --- Install bundled PostgreSQL and Redis? ---
 # A host set in the environment names an external server, so there is nothing to ask.
@@ -726,8 +784,7 @@ fi
 # --- Names for the OCPP TLS server certificate ---
 # Stations that verify the hostname reject a certificate without a matching
 # subjectAltName. Checked here, before anything is installed.
-# OCPP_TLS_HOSTS: comma-separated DNS names. Default: the OCPP gateway route
-#   host(s) in values.yaml.
+# OCPP_TLS_HOSTS: comma-separated DNS names. Default: ocpp-tls.<domain> and the OCPP host.
 # OCPP_TLS_IPS: comma-separated IP addresses (e.g. the TLS LoadBalancer IP).
 # The in-cluster OCPP Service names (used by the simulator) are always added.
 # With neither set, a second run keeps the certificate of the first one.
@@ -745,11 +802,8 @@ elif [ -z "${OCPP_TLS_HOSTS:-}${OCPP_TLS_IPS:-}" ] && present "$OCPP_TLS_SECRET"
   KEEP_OCPP_TLS=true
 fi
 if [ -z "${OCPP_TLS_HOSTS:-}" ]; then
-  OCPP_TLS_HOSTS="$(awk '
-    /^[^[:space:]#]/ { in_gw = ($0 ~ /^gatewayAPI:/) }
-    in_gw && /^[[:space:]]*- host:/ { host = $3 }
-    in_gw && /^[[:space:]]*service:[[:space:]]*ocpp[[:space:]]*$/ && host != "" { print host }
-  ' "$CHART_DIR/values.yaml" | tr -d "\"'" | sort -u | paste -sd, -)"
+  # Port 8443 has a load balancer and an address of its own, so it needs a name of its own.
+  OCPP_TLS_HOSTS="ocpp-tls.$DOMAIN,$HOST_ocpp"
 fi
 OCPP_TLS_IPS="${OCPP_TLS_IPS:-}"
 
@@ -803,6 +857,7 @@ echo ""
 ENVOY_INSTALLED=false
 if [ "$GATEWAY_CLASS" = "eg" ]; then
   read_cluster helm list -A
+  ENVOY_RELEASES="$FOUND"
   case "$FOUND" in *"eg "*) ENVOY_INSTALLED=true ;; esac
 fi
 POSTGRES_MEMORY=""
@@ -814,6 +869,8 @@ if [ "$INSTALLED" = "true" ]; then
   read_cluster helm get values "${RELEASE}-redis" --namespace "$NAMESPACE"
   REDIS_VALUES="$FOUND"
 fi
+
+if [ "$INSTALLED" = "true" ]; then certificate_for_running_install; fi
 
 if [ "$GATEWAY_CLASS" = "istio" ]; then
   # --- Install Istio ---
@@ -847,13 +904,14 @@ else
   if [ "$ENVOY_INSTALLED" = "false" ]; then
     echo "Installing Envoy Gateway..."
     quiet helm install eg oci://docker.io/envoyproxy/gateway-helm \
-      --version v1.3.2 \
+      --version "v$ENVOY_GATEWAY_VERSION" \
       --namespace envoy-gateway-system \
       --create-namespace \
       --wait --timeout 5m
     echo "Envoy Gateway ready."
   else
     echo "Envoy Gateway already installed."
+    old_envoy_gateway "$ENVOY_RELEASES"
   fi
 fi
 
@@ -881,6 +939,11 @@ fi
 # The Secrets below need the namespace, also with external databases, where no Helm step made it yet.
 CHANGED=true
 kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f - > /dev/null
+# A new domain that is checked over HTTP cannot have its certificate yet, so a first install goes on.
+if [ "$INSTALLED" = "false" ] && [ -n "${TLS_ISSUER:-}" ]; then
+  request_certificate
+  [ "$CERT_PENDING" = "false" ] || echo "The certificate is not ready yet. The install goes on."
+fi
 
 # The bundled PostgreSQL and Redis follow the rules of the CSMS chart. Their own network policy goes:
 # it admits everyone on the database port, which would widen those rules, and refuses the tunnel
@@ -1136,6 +1199,7 @@ set_wait_args
 install_csms() {
   helm upgrade --install "$RELEASE" "$CHART_DIR" \
     --namespace "$NAMESPACE" \
+    -f "$WORK_DIR/domain.yaml" \
     ${CSMS_WAIT_ARGS[@]+"${CSMS_WAIT_ARGS[@]}"} \
     --set fullnameOverride="$RELEASE" \
     --set 'image.pullSecrets[0].name=ghcr-secret' \
@@ -1170,7 +1234,6 @@ install_csms() {
     --set ocpiSim.enabled=true \
     --set ocpiCpoSim.enabled=true \
     --set initialAdmin.password="$ADMIN_PASSWORD" \
-    --set api.env.cookieDomain=".evtivity.local" \
     ${ROTATION_ARGS[@]+"${ROTATION_ARGS[@]}"} \
     "$@"
 }
@@ -1210,6 +1273,8 @@ else
   echo "Admin password: $ADMIN_PASSWORD (must be changed on first login)"
 fi
 if [ "$MONITORING_ENABLED" = "true" ]; then echo "Grafana admin password: $GRAFANA_ADMIN_PASSWORD"; fi
+show_addresses
+if [ "$INSTALLED" = "true" ] && [ "$HOSTS_CHANGED" = "true" ]; then moved_list; fi
 
 # Network policies have no effect on a cluster network that does not enforce them, and Kubernetes
 # says nothing. So a pod that is not ours tries to reach the CSMS page.
@@ -1258,3 +1323,4 @@ fi
 
 echo ""
 echo "Run 'kubectl get pods -n $NAMESPACE' to check status."
+if [ -n "$WEB_CERT" ]; then check_https; fi

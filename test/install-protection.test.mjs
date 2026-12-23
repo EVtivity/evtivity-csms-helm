@@ -126,7 +126,7 @@ test('takes yes and no in any form, and asks again for anything else', () => {
     // On an encrypted install the same answers keep it.
     const kept = install(['', yes, '', '', '', ''], { ...ASKED, ...AMBIENT_ISTIO }, ENCRYPTED);
     assert.equal(kept.cluster.mesh, 'ambient');
-    assert.equal(install([yes], { ...ASKED, KEEP_SETTINGS: undefined }, RUNNING).releases.length, 0);
+    assert.equal(install([yes], { ...KEEP, KEEP_SETTINGS: undefined }, RUNNING).releases.length, 0);
   }
   for (const no of ['N', 'No']) assert.match(install(['', no, '', '', '', ''], ASKED).release, /istio\.mesh=none/);
   for (const [name, value] of [['KEEP_SETTINGS', 'yes'], ['KEEP_SETTINGS', 'Y']]) {
@@ -291,7 +291,7 @@ test('an upgrade that keeps the settings refuses every variable it would not app
 test('stops when it cannot read the cluster, whatever it is that it cannot read', async () => {
   const WRITE = /^(helm (upgrade|install|uninstall|repo add)|kubectl (apply|create secret|delete|rollout restart))/;
   // Reads that decide nothing: hints, the version in the last message, the form of a kept certificate.
-  const DECIDES_NOTHING = /config current-context|kubernetes\\\.io\/version|\.data\.tls\\\.crt|^helm version|network-check|get service evtivity-csms/;
+  const DECIDES_NOTHING = /config current-context|kubernetes\\\.io\/version|\.data\.tls\\\.crt|^helm version|network-check|get service |status\.(addresses|loadBalancer)|helm list -n/;
   const rotated = { ...ENCRYPTED, rotation: 'true' };
   const scenarios = [
     [[], KEEP, ENCRYPTED],

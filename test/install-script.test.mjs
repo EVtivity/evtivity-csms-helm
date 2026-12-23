@@ -156,7 +156,7 @@ test('does not use the Helm repositories of the user', () => {
 
 test('upgrades a working install and keeps its settings with the default answer', () => {
   for (const status of ['deployed', 'superseded']) {
-    const run = install([''], { ...ASKED, KEEP_SETTINGS: undefined }, { ...RUNNING, history: status });
+    const run = install([''], { ...KEEP, KEEP_SETTINGS: undefined }, { ...RUNNING, history: status });
     assert.equal(run.status, 0, run.stderr);
     const changes = run.calls.split('\n').filter((l) => CHANGES.test(l) || /upgrade|delete/.test(l));
     assert.equal(changes.length, 1);
@@ -180,7 +180,7 @@ test('goes through every question when the settings may be reset, and never asks
 });
 
 test('names the Helm version that keeping the settings needs', () => {
-  const run = (version) => install([], { ...ASKED, KEEP_SETTINGS: 'true', STUB_HELM: version }, RUNNING);
+  const run = (version) => install([], { ...KEEP, STUB_HELM: version }, RUNNING);
   for (const old of ['v3.12.0', 'v3.9.4']) {
     assert.equal(run(old).status, 1);
     assert.match(run(old).stdout, /needs Helm 3\.14 or later/);

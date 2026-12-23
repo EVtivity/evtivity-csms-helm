@@ -15,8 +15,9 @@ Helm chart for deploying [EVtivity CSMS](https://github.com/EVtivity/evtivity-cs
 
 ## Prerequisites
 
-- Kubernetes 1.26+
+- Kubernetes 1.26+, or 1.34+ with the Envoy Gateway that the install script installs (`ENVOY_GATEWAY_VERSION` names another version)
 - Helm 3.12+
+- For the install script: OpenSSL, and curl to check HTTPS
 
 ## Quick Start (minikube)
 
@@ -68,6 +69,8 @@ bash evtivity-csms/scripts/install.sh
 
 The script prompts for gateway implementation (Istio or Envoy Gateway), installs PostgreSQL, Redis, generates OCPP TLS certificates, and deploys the CSMS chart with random secrets.
 
+It asks for the domain of the web addresses. Press Enter for `evtivity.local`, a test install over HTTP. For your own domain with HTTPS see [Your Own Domain](#your-own-domain).
+
 It also asks whether to encrypt (Istio) or restrict (Envoy Gateway) the traffic between the services. Both are off by default: see [Traffic Between the Services](#traffic-between-the-services). On a working install it upgrades: see [Upgrading](#upgrading).
 
 To provide your own secrets:
@@ -110,8 +113,8 @@ helm upgrade evtivity oci://ghcr.io/evtivity/charts/evtivity-csms --version 0.1.
 
 Or run `scripts/install.sh` of the new version, from its package or a checkout. On a working install it asks "Upgrade and keep all settings?" first:
 
-- Yes, the default, runs the command above and nothing else. The script stops when a variable such as `REDIS_TLS` or `OCPP_TLS_HOSTS` asks for something the release does not have, because this path does not apply it. When an earlier run stopped while it turned the encryption on or off, this upgrade ends with the encryption on.
-- No goes through every question again and resets the values that you set outside the script. It keeps the passwords and keys in use, also with credential rotation, TLS to Redis and to an external PostgreSQL, and an OCPP certificate of your own. To go back to Redis without TLS set `REDIS_TLS=false`. The script stops when the release serves HTTPS or uses a Gateway of your own, because it sets up a gateway with HTTP, and when it cannot read the state of the release. A database restarts when its settings change; the script says so first.
+- Yes, the default, runs the command above. With `DOMAIN` or another variable of [Your Own Domain](#your-own-domain) it also changes the web addresses. When the gateway serves HTTPS, the script checks it at the end. The script stops when a variable such as `REDIS_TLS` or `OCPP_TLS_HOSTS` asks for something the release does not have, because this path does not apply it. When an earlier run stopped while it turned the encryption on or off, this upgrade ends with the encryption on.
+- No goes through every question again and resets the values that you set outside the script. It keeps the passwords and keys in use, also with credential rotation, TLS to Redis and to an external PostgreSQL, and an OCPP certificate of your own. To go back to Redis without TLS set `REDIS_TLS=false`. It also keeps the domain, the certificate and HTTPS. The script stops when the release uses a Gateway of your own, when it has routes or listeners of your own that the run would lose, and when it cannot read the state of the release. A database restarts when its settings change; the script says so first.
 
 `KEEP_SETTINGS=true` or `false` answers the question. To change a setting of the script on a working install, set its variable together with `KEEP_SETTINGS=false`. To turn on an option that is new in the chart and keep all settings, add its value to the command above, for example the [encryption](#turn-it-on-or-off) or the [network policies](#network-policies-with-envoy-gateway).
 
@@ -135,6 +138,14 @@ Helm waits for the migration hook up to `--timeout` (default `5m`). A migration 
 - `helm template` and Argo CD cannot read the namespace. With them set `istio.keepEarlierRules: true` before you upgrade, or the rules go.
 - The chart supports `istio.mesh: ambient` as the way forward. To switch from sidecars, remove the label from the namespace, then turn the [encryption](#turn-it-on-or-off) on.
 - If your pods are in no mesh, the rules had no effect, and the upgrade removes them.
+
+**What an upgrade from 0.1.56 or earlier changes about the web addresses.** With unchanged values the host names, the listeners and `CORS_ORIGIN` stay as they are.
+
+- With the default `gatewayAPI.routes` the API also answers under `/v1` on the hosts of the dashboard and the portal, and the pages call it there. The API host stays. Routes that you wrote yourself are not changed.
+- `OCPI_BASE_URL` follows the host of the `ocpi` route when `ocpi.env.baseUrl` is empty. Before, partners got `http://localhost:7104`. The two OCPI simulators call the OCPI server inside the cluster.
+- The pods of the dashboard and the portal restart by themselves when a host name changes. This upgrade restarts them once.
+- Without a rule of a service that is off, a route now keeps its other rules. Before, the whole route was left out.
+- An installed Envoy Gateway keeps its version. New installs get 1.10.1. Version 1.3, which earlier scripts installed, gets no more fixes.
 
 **More memory for the bundled PostgreSQL.** Up to 0.1.56 the script gave it the default of the Bitnami chart: 192 MB of memory, where Kubernetes can kill it under load, for example during a conformance run. The script now sets a limit of 768 MB and requests 256 MB and 0.1 CPU. A run that keeps all settings does not touch PostgreSQL. To give it the memory there, run this once. PostgreSQL restarts, and the service shows errors for about a minute:
 
@@ -173,39 +184,19 @@ Each service can be toggled with `{service}.enabled` and configured with `replic
 
 ## Charging Station Connections
 
-Stations reach the OCPP server through up to three entry points. `<ocpp host>` is the OCPP route host in `gatewayAPI.routes` (default `ocpp.evtivity.local`). `<tls address>` is the DNS name or IP address of the `<release>-ocpp-tls` LoadBalancer Service (`kubectl get svc <release>-ocpp-tls -n <namespace>`).
+Stations reach the OCPP server through up to three entry points. `<ocpp host>` is `ocpp.<gatewayAPI.domain>` (default `ocpp.evtivity.local`), unless `gatewayAPI.hosts.ocpp` names another. `<tls address>` is the DNS name or IP address of the `<release>-ocpp-tls` LoadBalancer Service (`kubectl get svc <release>-ocpp-tls -n <namespace>`).
 
 | Security profile | Station URL | Values | Default | The station needs |
 |------------------|-------------|--------|---------|-------------------|
-| 0 and 1 | `ws://<ocpp host>/<stationId>` | The OCPP route in `gatewayAPI.routes` and an `HTTP` listener in `gatewayAPI.gateway.listeners` | On (listener `http`, port 80) | Profile 1: its Basic Auth password. No TLS. |
-| 2 | `wss://<ocpp host>/<stationId>` | An `HTTPS` listener with `tls.certificateRefs` in `gatewayAPI.gateway.listeners`, and `ocpp.env.trustedProxyCidrs` set to the gateway pod range | Off | Its Basic Auth password and the CA of the gateway certificate |
+| 0 and 1 | `ws://<ocpp host>/<stationId>` | Without a certificate always. With `gatewayAPI.tls.secretName`: only the hosts in `gatewayAPI.ocppHttpHosts` | On over HTTP. With HTTPS off in the chart, on with `scripts/install.sh` | Profile 1: its Basic Auth password. No TLS. |
+| 2 | `wss://<ocpp host>/<stationId>` | `gatewayAPI.tls.secretName`, and `ocpp.env.trustedProxyCidrs` set to the gateway pod range | Off | Its Basic Auth password and the CA of the gateway certificate |
 | 3 (mutual TLS) | `wss://<tls address>:8443/<stationId>` | `ocpp.tls.enabled`, `ocpp.tls.certSecret`, `ocpp.tls.port` | Off (`scripts/install.sh` turns it on and creates the Secret) | A client certificate signed by the Secret's `ca.crt`, and the CA that signed its `tls.crt` |
 
-Profiles 0 and 1 use the gateway's plain HTTP listener, so station passwords cross the network unencrypted. Remove the `HTTP` listener when no station needs `ws://`.
+Profiles 0 and 1 use no TLS, so the password of the station travels readable. Use `wss://` where a station can. When no station needs `ws://` any more, turn it off: `KEEP_SETTINGS=true OCPP_HTTP_HOSTS=none ./scripts/install.sh`, or empty `gatewayAPI.ocppHttpHosts`.
 
-Profile 2 terminates TLS at the gateway. The gateway forwards `X-Forwarded-Proto`, and the OCPP server trusts it only from the CIDRs in `ocpp.env.trustedProxyCidrs`. Without them it refuses profile 2 stations. Example listener:
+Profile 2 terminates TLS at the gateway. The gateway forwards `X-Forwarded-Proto`, and the OCPP server trusts it only from the CIDRs in `ocpp.env.trustedProxyCidrs`. Without them it refuses profile 2 stations. See [Your Own Domain](#your-own-domain).
 
-```yaml
-gatewayAPI:
-  gateway:
-    listeners:
-      - name: http
-        hostname: "*.example.com"
-        port: 80
-        protocol: HTTP
-      - name: https
-        hostname: "*.example.com"
-        port: 443
-        protocol: HTTPS
-        tls:
-          certificateRefs:
-            - name: example-com-tls
-ocpp:
-  env:
-    trustedProxyCidrs: "10.244.0.0/16"
-```
-
-Stations reject a wildcard certificate unless `AllowCSMSTLSWildcards` (2.1) or `AllowCentralSystemTLSWildcards` (1.6) is true, and both default to false. Give the OCPP host its own certificate, or a listener for the OCPP host whose certificate names it exactly. A profile 2 station can also connect to `wss://<tls address>:8443/<stationId>` without a client certificate.
+Stations reject a wildcard certificate unless `AllowCSMSTLSWildcards` (2.1) or `AllowCentralSystemTLSWildcards` (1.6) is true, and both default to false. Give the OCPP host its own certificate that names it exactly (`gatewayAPI.tls.ocppSecretName`, or `OCPP_CERT_SECRET` for the script). A profile 2 station can also connect to `wss://<tls address>:8443/<stationId>` without a client certificate.
 
 `ocpp.tls.enabled` is false by default. With it on, `ocpp.tls.certSecret` is required: the chart refuses to render without it. Profile 3 runs on its own LoadBalancer Service on `ocpp.tls.port` (8443) with TCP passthrough: the OCPP server terminates TLS and checks the client certificate. The Secret named in `ocpp.tls.certSecret` holds `tls.crt` (the server certificate, which names `<tls address>` exactly, with no wildcard), `tls.key` and `ca.crt` (the CA that signs station client certificates). Set `api.env.stationTlsUrl` to `wss://<tls address>:8443` so the CSMS can move connected OCPP 2.1 stations to TLS. Use `ocpp.tls.serviceAnnotations` for cloud load balancer settings, such as an AWS NLB. See [OCPP TLS](#ocpp-tls).
 
@@ -429,17 +420,29 @@ Created on first install via a `post-install` Helm hook. The user has `mustReset
 
 ### Gateway API
 
-Each service gets its own hostname via HTTPRoute.
+Each service gets its own hostname via HTTPRoute, made from `gatewayAPI.domain`:
 
 | Host | Service |
 |------|---------|
-| `csms.evtivity.dev` | Operator dashboard |
-| `portal.evtivity.dev` | Driver portal |
-| `api.evtivity.dev` | REST API |
-| `ocpp.evtivity.dev` | OCPP WebSocket |
-| `ocpi.evtivity.dev` | OCPI server |
+| `csms.<domain>` | Operator dashboard, and the API under `/v1` |
+| `portal.<domain>` | Driver portal, and the API under `/v1` |
+| `api.<domain>` | REST API, for the mobile app, API keys, webhooks and bus depot systems |
+| `ocpp.<domain>` | OCPP WebSocket |
+| `ocpi.<domain>` | OCPI server |
 
-The API host also serves the bus depot interface (VDV 463): depot management systems open a WebSocket to `wss://<api host>/vdv463` (trailing slash optional). The API route (path `/`) carries it, WebSocket upgrades included, so it needs no route of its own. The API refuses plain `ws://` connections outside development: terminate TLS at the gateway and set `api.env.trustProxy` (see "Behind a Proxy") so the API trusts its `X-Forwarded-Proto`. The interface is off on a fresh install. Turn it on in Settings > Integrations & Features > Bus Depot Systems.
+| Value | Meaning |
+|-------|---------|
+| `gatewayAPI.domain` | Default `evtivity.local` |
+| `gatewayAPI.hosts.<service>` | A full host name in place of `<service>.<domain>`. Services: `csms`, `portal`, `api`, `ocpp`, `ocpi` |
+| `gatewayAPI.tls.secretName` | TLS Secret in the namespace of the release. Set: HTTPS on port 443, and port 80 only redirects. Empty: HTTP |
+| `gatewayAPI.tls.ocppSecretName` | Another certificate for the OCPP host |
+| `gatewayAPI.ocppHttpHosts` | Hosts where stations may connect without TLS while the gateway serves HTTPS |
+| `gatewayAPI.routes` | The HTTPRoutes. A host `csms`, `portal`, `api`, `ocpp` or `ocpi` becomes its full name. Every other host stays as written |
+| `gatewayAPI.gateway.listeners` | Empty: made from the values above. A list of your own replaces them and excludes `tls.secretName` |
+
+The pages call the API under their own host. So their cookies stay on that host, and `api.env.cookieDomain` stays empty. An own `gatewayAPI.routes` needs the rules with the path `/v1` for that, as in `values.yaml`. Without them the pages call the API host, and `api.env.cookieDomain` must name a domain that all three hosts share.
+
+The API host also serves the bus depot interface (VDV 463): depot management systems open a WebSocket to `wss://<api host>/vdv463` (trailing slash optional). The API route (path `/`) carries it, WebSocket upgrades included, so it needs no route of its own. The host of the dashboard carries it too. The API refuses plain `ws://` connections outside development: terminate TLS at the gateway and set `api.env.trustProxy` (see "Behind a Proxy") so the API trusts its `X-Forwarded-Proto`. The interface is off on a fresh install. Turn it on in Settings > Integrations & Features > Bus Depot Systems.
 
 The install script prompts for gateway implementation:
 
@@ -457,13 +460,83 @@ gatewayAPI:
       namespace: gateway-infra
 ```
 
+### Your Own Domain
+
+`scripts/install.sh` serves the web addresses under your domain with HTTPS. A domain of its own such as `charging.example.com` is best: one DNS record `*.charging.example.com` can hold all names.
+
+1. Prepare the certificate, in one of two ways. It must name `csms.`, `portal.`, `api.`, `ocpp.` and `ocpi.<domain>`.
+   - **A TLS Secret of yours:**
+
+     ```bash
+     kubectl create namespace evtivity
+     kubectl create secret tls evtivity-web-tls --namespace evtivity --cert=fullchain.pem --key=privkey.pem
+     ```
+
+   - **cert-manager:** install it and create an issuer. The script requests the certificate. cert-manager renews it, and the gateway takes the new one without a restart.
+2. Run the script and answer its questions about the domain and the certificate, or set the variables:
+
+   ```bash
+   DOMAIN=charging.example.com TLS_SECRET=evtivity-web-tls ./scripts/install.sh
+   DOMAIN=charging.example.com TLS_ISSUER=letsencrypt ./scripts/install.sh
+   ```
+
+3. Enter the DNS records that the script prints.
+
+The script stops before it changes anything when the certificate does not exist, has expired or does not name every host. At the end it checks through the gateway that the certificate is presented, that port 80 only redirects and that the API trusts the gateway.
+
+| Variable | Use |
+|----------|-----|
+| `DOMAIN` | The domain. Names that end in `.local`, `.test` or `.internal` need no certificate and are served over HTTP without one |
+| `TLS_SECRET` | The TLS Secret, in the namespace of the release |
+| `TLS_ISSUER`, `TLS_ISSUER_KIND` | The cert-manager issuer and its kind, `ClusterIssuer` (default) or `Issuer` |
+| `CSMS_HOST`, `PORTAL_HOST`, `API_HOST`, `OCPP_HOST`, `OCPI_HOST` | A full host name in place of `<service>.<domain>` |
+| `OCPP_CERT_SECRET` | Another certificate for the OCPP host, for example when yours is a wildcard. `none` removes it |
+| `OCPP_HTTP_HOSTS` | Host names, separated by commas, where stations may connect without TLS. Default: the OCPP host. `none` turns `ws://` off |
+| `GATEWAY_POD_RANGE` | The address range of the pods, when the script cannot find it. The API and the OCPP server believe the forwarded client address and protocol only from there |
+| `COOKIE_DOMAIN` | Only for pages that share their cookies. Leave it unset |
+| `ALLOW_INSECURE_HTTP=true` | Serves an own domain without a certificate. Passwords and sessions then travel readable. It has no effect once the gateway serves HTTPS |
+
+An install that serves HTTPS never goes back to HTTP through the script: browsers refuse HTTP on these hosts for a year (HSTS). For the same reason a `helm rollback` to a revision without HTTPS leaves the pages unreachable in browsers that opened them before.
+
+**Certificate for stations.** Many stations check that the certificate names the OCPP host exactly and refuse a wildcard. OCPP 1.6 stations check the common name (CN): with cert-manager the script asks for the OCPP host as the common name. Some public issuers leave it out; Let's Encrypt keeps it with its profile `classic`.
+
+**An issuer that checks the domain over HTTP (HTTP-01)** needs the DNS records first. A first install goes on without the certificate: port 80 only redirects, and the script prints the records and what is missing. Enter the records, wait until the certificate is ready and run the script again. For a running install the script waits for the certificate before it changes the release, so use an issuer with DNS-01 or a TLS Secret there.
+
+#### Move a Running Install to a Domain
+
+```bash
+KEEP_SETTINGS=true DOMAIN=charging.example.com TLS_SECRET=evtivity-web-tls ./scripts/install.sh
+```
+
+All other settings stay. The pages are not available while the pods restart, and sessions that run keep charging. The old addresses of the dashboard and the portal stop, so everyone signs in again. Stations keep their old address without TLS (`ws://ocpp.evtivity.local`) until you change them and turn it off with `OCPP_HTTP_HOSTS=none`. Port 8443 keeps its certificate and its CA.
+
+Change by hand what holds an old address: the Company Portal URL in the CSMS, printed QR codes, webhooks and allowed origins at Stripe and Adyen, the sign-in address at the identity provider of SSO, the host lists of reCAPTCHA and Google Maps, the CORS rule of the storage bucket, the server address in the mobile app, OCPI partners and bus depot systems. Users register their passkeys again.
+
+The script replaces the `HTTP` and `HTTPS` listeners and the five routes that earlier instructions told you to write. It stops when `gatewayAPI.routes` holds more than these. To keep a route of your own, write the five hosts by their short names (`csms`, `portal`, `api`, `ocpp`, `ocpi`) as in `values.yaml`, keep your route beside them and remove `gatewayAPI.gateway.listeners`.
+
+#### Without the Script
+
+```yaml
+gatewayAPI:
+  domain: charging.example.com
+  tls:
+    secretName: evtivity-web-tls
+  ocppHttpHosts: [ocpp] # stations without TLS, leave it out when there are none
+api:
+  env:
+    trustProxy: "10.244.0.0/16" # the range of the gateway pods
+ocpp:
+  env:
+    trustedProxyCidrs: "10.244.0.0/16"
+```
+
 ### OCPP TLS
 
 Enabled by default. Creates a LoadBalancer service on port 8443 for direct station connections with TLS. Supports SP3 mTLS (client certificate authentication) alongside SP0-SP2 stations on the same port.
 
 The install script generates self-signed certificates automatically. The server certificate keeps `CN=EVtivity OCPP Server` and lists the names stations connect to as subjectAltName entries, so stations that verify the hostname accept it:
 
-- The OCPP gateway route host(s) from `gatewayAPI.routes` in `values.yaml` (default `ocpp.evtivity.local`). Set `OCPP_TLS_HOSTS` (comma-separated DNS names) to use other names, such as the DNS name of the TLS LoadBalancer.
+- `ocpp-tls.<domain>` and the OCPP host. Port 8443 has a load balancer of its own with another address, so it needs a DNS name of its own: point `ocpp-tls.<domain>` to it. Set `OCPP_TLS_HOSTS` (comma-separated DNS names) to use other names.
 - The IP addresses in `OCPP_TLS_IPS` (comma-separated), for stations that connect to the TLS LoadBalancer by IP.
 - The in-cluster OCPP Service names (`<release>-ocpp`, `<release>-ocpp.<namespace>`, `.svc`, `.svc.cluster.local`), used by the simulator.
 

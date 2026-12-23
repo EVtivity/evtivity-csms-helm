@@ -19,6 +19,8 @@ helm uninstall "${RELEASE}-redis" --namespace "$NAMESPACE" 2>/dev/null || echo "
 kubectl delete jobs -l app.kubernetes.io/component=migrate -n "$NAMESPACE" 2>/dev/null || true
 # Created by install.sh, not by Helm.
 kubectl delete secret "${RELEASE}-css-tls" "${RELEASE}-ocpp-tls" "${RELEASE}-redis-tls" -n "$NAMESPACE" --ignore-not-found 2>/dev/null || true
+# The certificates that install.sh requested from cert-manager. A TLS Secret of the user stays.
+kubectl delete certificates.cert-manager.io,secret -l "app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/component=web-certificate" -n "$NAMESPACE" 2>/dev/null || true
 # Created by the credential rotation hook, not by Helm, so uninstall keeps it.
 kubectl delete secret "${RELEASE}-credentials" -n "$NAMESPACE" --ignore-not-found 2>/dev/null || true
 
