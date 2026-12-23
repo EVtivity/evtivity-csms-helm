@@ -93,6 +93,13 @@ istio_platform() {
   esac
 }
 
+# Certificates are signed with SHA-256 by name: the LibreSSL of macOS signs with SHA-1 by default
+# (openssl x509 -req), and OpenSSL 3 refuses such a certificate.
+sha1_certificate() {
+  kubectl get secret "$1" --namespace "$NAMESPACE" -o 'jsonpath={.data.tls\.crt}' 2>/dev/null |
+    base64 --decode 2>/dev/null | openssl x509 -noout -text 2>/dev/null | grep -iq 'signature algorithm:.*sha1'
+}
+
 redis_password_of() {
   local var
   var="REDIS_$(echo "$1" | tr '[:lower:]' '[:upper:]')_PASSWORD"
@@ -661,10 +668,10 @@ if [ "$REDIS_TLS" = "true" ] && [ "$INSTALL_REDIS" = "y" ]; then
     echo "Generating the Redis TLS certificate..."
     REDIS_CERT_DIR="$WORK_DIR/redis-tls"
     mkdir -p "$REDIS_CERT_DIR"
-    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+    openssl req -x509 -sha256 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
       -keyout "$REDIS_CERT_DIR/ca.key" -out "$REDIS_CERT_DIR/ca.crt" \
       -days 3650 -nodes -subj "/CN=EVtivity Redis CA" 2>/dev/null
-    openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+    openssl req -sha256 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
       -keyout "$REDIS_CERT_DIR/tls.key" -out "$REDIS_CERT_DIR/tls.csr" \
       -nodes -subj "/CN=${RELEASE}-redis-master" 2>/dev/null
     {
@@ -673,7 +680,7 @@ if [ "$REDIS_TLS" = "true" ] && [ "$INSTALL_REDIS" = "y" ]; then
       printf 'IP:127.0.0.1\n'
       printf 'extendedKeyUsage=serverAuth\n'
     } > "$REDIS_CERT_DIR/san.ext"
-    openssl x509 -req -in "$REDIS_CERT_DIR/tls.csr" \
+    openssl x509 -req -sha256 -in "$REDIS_CERT_DIR/tls.csr" \
       -CA "$REDIS_CERT_DIR/ca.crt" -CAkey "$REDIS_CERT_DIR/ca.key" -CAcreateserial \
       -extfile "$REDIS_CERT_DIR/san.ext" \
       -out "$REDIS_CERT_DIR/tls.crt" -days 3650 2>/dev/null
@@ -727,11 +734,15 @@ mkdir -p "$CERT_DIR"
 # Stations and Local Controllers trust the CA of the first run: a new one would shut them out.
 if [ "$KEEP_OCPP_TLS" = "true" ]; then
   echo "OCPP TLS certificate exists ($OCPP_TLS_SECRET), keeping it."
+  if sha1_certificate "$OCPP_TLS_SECRET"; then
+    echo "WARNING: it is signed with SHA-1, which newer stations and the simulator refuse. For a new one, whose"
+    echo "CA every station must then trust, set OCPP_TLS_HOSTS and run this script again without keeping all settings."
+  fi
 else
 echo "Generating OCPP mTLS certificates..."
 
 # CA
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+openssl req -x509 -sha256 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
   -keyout "$CERT_DIR/ca-key.pem" -out "$CERT_DIR/ca.pem" \
   -days 3650 -nodes -subj "/CN=EVtivity OCPP CA" 2>/dev/null
 
@@ -742,19 +753,19 @@ basicConstraints=CA:FALSE
 extendedKeyUsage=serverAuth
 subjectAltName=$OCPP_SAN
 EOF
-openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+openssl req -sha256 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
   -keyout "$CERT_DIR/tls.key" -out "$CERT_DIR/server.csr" \
   -nodes -subj "/CN=EVtivity OCPP Server" 2>/dev/null
-openssl x509 -req -in "$CERT_DIR/server.csr" \
+openssl x509 -req -sha256 -in "$CERT_DIR/server.csr" \
   -CA "$CERT_DIR/ca.pem" -CAkey "$CERT_DIR/ca-key.pem" -CAcreateserial \
   -extfile "$CERT_DIR/server-ext.cnf" \
   -out "$CERT_DIR/tls.crt" -days 3650 2>/dev/null
 
 # Client cert for CSS simulator signed by same CA
-openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+openssl req -sha256 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
   -keyout "$CERT_DIR/client-key.pem" -out "$CERT_DIR/client.csr" \
   -nodes -subj "/CN=css-simulator" 2>/dev/null
-openssl x509 -req -in "$CERT_DIR/client.csr" \
+openssl x509 -req -sha256 -in "$CERT_DIR/client.csr" \
   -CA "$CERT_DIR/ca.pem" -CAkey "$CERT_DIR/ca-key.pem" -CAcreateserial \
   -out "$CERT_DIR/client.pem" -days 3650 2>/dev/null
 
@@ -862,6 +873,10 @@ if [ "$INSTALLED" = "true" ] && [ "$MESH" != "$MESH_BEFORE" ]; then
   echo "Step 2 of 2..."
 fi
 install_csms
+# Running pods read a new certificate only when they start.
+if [ "$INSTALLED" = "true" ] && [ "$KEEP_OCPP_TLS" = "false" ]; then
+  kubectl rollout restart "deployment/${RELEASE}-ocpp" "deployment/${RELEASE}-css" --namespace "$NAMESPACE"
+fi
 echo "EVtivity CSMS ready."
 echo "Admin email: admin@evtivity.local"
 if [ "$INSTALLED" = "true" ]; then

@@ -33,7 +33,9 @@ echo "${name} $*" >> "${calls}"
 case "${name} $*" in
   *"${failOn}"*) echo "the cluster said no"; exit 1 ;;
   "kubectl get gatewayclass eg"*) exit 1 ;;
+  "kubectl get secret evtivity-redis-tls"*) [ -n "$STUB_INSTALLED" ] || exit 1 ;;
   "kubectl get secret evtivity-ocpp-tls evtivity-css-tls"*) [ -n "$STUB_INSTALLED" ] || exit 1 ;;
+  "kubectl get secret evtivity-ocpp-tls --namespace"*) printf '%s' "$STUB_CERTIFICATE" ;;
   "kubectl get secret evtivity-secrets"*|"kubectl get secret evtivity-postgresql"*|"kubectl get secret evtivity-grafana"*)
     [ -z "$STUB_INSTALLED" ] || printf '%s-of-the-first-run-0123456789ab' "$(echo "$*" | sed 's/.*data.\\([A-Za-z_-]*\\).*/\\1/')" | base64 ;;
   "kubectl get deployment --namespace evtivity"*dataplane-mode*) echo "$STUB_MESH" ;;
@@ -62,6 +64,9 @@ esac
     );
     chmodSync(join(dir, name), 0o755);
   }
+  // The real openssl, with its calls written down.
+  writeFileSync(join(dir, 'openssl'), `#!/bin/sh\necho "openssl $*" >> "${calls}"\nPATH="\${PATH#*:}" exec openssl "$@"\n`);
+  chmodSync(join(dir, 'openssl'), 0o755);
   const run = spawnSync('bash', [script], {
     input: answers.join('\n') + '\n',
     encoding: 'utf8',
@@ -419,4 +424,25 @@ test('never sets an install that serves HTTPS back to HTTP', () => {
   assert.equal(install([], { ...KEEP, ...env }).status, 0);
   // Unread values are no reason to go on either.
   assert.equal(install(['', '', '', '', ''], env, 'get values').status, 1);
+});
+
+test('signs every certificate with SHA-256, also with the LibreSSL of macOS', () => {
+  const { calls } = install(['', '', '', '', ''], { REDIS_TLS: 'true' });
+  const signing = calls.split('\n').filter((l) => /^openssl (req|x509 -req)/.test(l));
+  assert.equal(signing.length, 8);
+  for (const line of signing) assert.match(line, / -sha256 /);
+});
+
+test('names an OCPP certificate that is signed with SHA-1, and loads a new one', () => {
+  const certificate = (digest) => {
+    const pem = spawnSync('openssl', ['req', '-x509', `-${digest}`, '-newkey', 'rsa:2048', '-nodes', '-keyout', '/dev/null', '-subj', '/CN=x', '-days', '1'], { encoding: 'utf8' }).stdout;
+    return Buffer.from(pem).toString('base64');
+  };
+  const env = { STUB_INSTALLED: '1', STUB_HISTORY: 'deployed', STUB_VALUES: '{}' };
+  assert.match(install(['', '', '', '', ''], { ...env, STUB_CERTIFICATE: certificate('sha1') }).stdout, /signed with SHA-1/);
+  const good = install(['', '', '', '', ''], { ...env, STUB_CERTIFICATE: certificate('sha256') });
+  assert.doesNotMatch(good.stdout, /SHA-1/);
+  assert.doesNotMatch(good.calls, /rollout restart/);
+  const renewed = install(['', '', '', '', ''], { ...env, OCPP_TLS_HOSTS: 'ocpp.example.com' });
+  assert.match(renewed.calls, /rollout restart deployment\/evtivity-ocpp deployment\/evtivity-css/);
 });
