@@ -133,7 +133,7 @@ test('stops before any change when the gateway could not present the certificate
   stops(run({ STUB_TLS_CRT: '', STUB_TLS_KEY: '' }), /TLS Secret web does not exist/);
   stops(run({ STUB_TLS_CRT: Buffer.from('nonsense').toString('base64') }), /holds no certificate/);
   stops(run(secret(NAMES, { otherKey: true })), /do not belong together/);
-  stops(run(secret(NAMES, { days: 0 })), /expired or expires within a day/);
+  for (const days of [0, 1]) stops(run(secret(NAMES, { days })), /expired or expires within a day/);
   stops(run(secret(NAMES.slice(0, 4))), /does not name ocpi\.charging\.example\.com\./);
   stops(run(secret(['charging.example.com', '*.example.com'])), /does not name csms\.charging\.example\.com, portal/);
 });
@@ -197,6 +197,9 @@ test('finds the range of the pods, or asks', () => {
   assert.equal(range({ STUB_POD_SUBNET: '', STUB_DNS_POD: '' }, asked), '172.20.0.0/16');
   stops(install(ENTER, { ...OWN, STUB_DNS_POD: '172.20.4.4' }), /GATEWAY_POD_RANGE/);
   stops(install(ENTER, { ...OWN, TLS_SECRET: 'my secret' }), /must be the name of a Kubernetes object/);
+  for (const typo of ['10.244.0.0/xx', '10.244.0.0/99', '10.244.0/16', '10.244.0.0/']) {
+    stops(install(ENTER, { ...OWN, GATEWAY_POD_RANGE: typo }), /GATEWAY_POD_RANGE=\S+ must be address ranges/);
+  }
   for (const wide of ['0.0.0.0/0', '10.0.0.0/8,::/0', '0.0.0.0/1', '::ffff:0:0/96', 'everyone']) {
     stops(install(ENTER, { ...OWN, GATEWAY_POD_RANGE: wide }), /too wide|must be address ranges/);
   }

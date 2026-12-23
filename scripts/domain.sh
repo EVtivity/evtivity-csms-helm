@@ -29,7 +29,7 @@ given() {
   case "$form" in
     name) pattern='[a-z0-9]([a-z0-9.-]*[a-z0-9])?' is="the name of a Kubernetes object" ;;
     ranges)
-      pattern='([0-9]{1,3}(\.[0-9]{1,3}){3}|[0-9A-Fa-f]*:[0-9A-Fa-f:]+)(/[0-9]{1,3})?'
+      pattern='([0-9]{1,3}(\.[0-9]{1,3}){3}(/(3[0-2]|[12]?[0-9]))?|[0-9A-Fa-f]*:[0-9A-Fa-f:]+(/(12[0-8]|1[01][0-9]|[1-9]?[0-9]))?)'
       pattern="$pattern(,$pattern)*" is="address ranges such as 10.244.0.0/16, separated by commas"
       ;;
   esac

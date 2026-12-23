@@ -48,7 +48,7 @@ case "$tool $*" in
   "kubectl get clusterissuer.cert-manager.io letsencrypt "* | "kubectl get issuer.cert-manager.io letsencrypt "*) echo issuer ;;
   "kubectl get certificates.cert-manager.io"*"-o name"*) echo "$STUB_REQUESTED" ;;
   "kubectl wait --for=condition=Ready certificate"*) [ -z "$STUB_PENDING" ] || exit 1 ;;
-  "kubectl get pods --namespace evtivity -l gateway.networking"* | "kubectl get pods --namespace envoy-gateway-system"*) printf '%s' "$STUB_GATEWAY_POD" ;;
+  "kubectl get pods --namespace evtivity -l gateway.networking"*) printf '%s' "$STUB_GATEWAY_POD" ;;
   "kubectl get pods --namespace kube-system -l k8s-app=kube-dns"*) printf '%s' "\${STUB_DNS_POD-10.244.0.3}" ;;
   "kubectl get configmap kubeadm-config"*) printf 'networking:\\n  podSubnet: %s\\n' "\${STUB_POD_SUBNET-10.244.0.0/16}" ;;
   "kubectl get gateways.gateway"*status*) printf '%s' "$STUB_ADDRESS" ;;
