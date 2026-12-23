@@ -530,6 +530,8 @@ helm upgrade evtivity . -n evtivity --reset-then-reuse-values \
   --set istio.mesh=none --set istio.peerAuthentication.mode=STRICT
 ```
 
+The restart of the databases interrupts the service for about a minute. The two steps themselves roll the pods like any upgrade.
+
 The databases may stay in the mesh when you turn the encryption off: without rules they accept every connection, as before. Later upgrades keep the option.
 
 The chart refuses the upgrade when you skip step 1. `helm template` and Argo CD cannot read the cluster, so there the check does not run.
