@@ -1,8 +1,9 @@
 // scripts/install.sh: turning the encryption and the network policies on and off, and never losing
 // them without a word.
 import assert from 'node:assert/strict';
+import { availableParallelism } from 'node:os';
 import { test } from 'node:test';
-import { AMBIENT_ISTIO, ASKED, CHANGES, ENCRYPTED, FRESH, install, KEEP, RUNNING, script } from './install-stub.mjs';
+import { AMBIENT_ISTIO, ASKED, CHANGES, ENCRYPTED, FRESH, install, installAsync, KEEP, RUNNING, script } from './install-stub.mjs';
 
 const ISTIO_PARTS = [/install istio-base base /, /install istiod istiod /, /install istio-cni cni /, /install ztunnel ztunnel /];
 
@@ -283,4 +284,56 @@ test('an upgrade that keeps the settings refuses every variable it would not app
     REDIS_HOST: 'evtivity-redis-master', REDIS_PORT: '6379', REDIS_API_PASSWORD: 'stored-REDIS_URL_API', JWT_SECRET: 'JWT_SECRET-of-the-first-run-0123456789ab',
   };
   assert.equal(install([], { ...KEEP, ...same }, RUNNING).status, 0);
+});
+
+// A failed read must never count as "not there" or "off". Lets every read of a run fail in turn, so a
+// read that is added without the rule of read_cluster fails here.
+test('stops when it cannot read the cluster, whatever it is that it cannot read', async () => {
+  const WRITE = /^(helm (upgrade|install|uninstall|repo add)|kubectl (apply|create secret|delete|rollout restart))/;
+  // Reads that decide nothing: hints, the version in the last message, the form of a kept certificate.
+  const DECIDES_NOTHING = /config current-context|kubernetes\\\.io\/version|\.data\.tls\\\.crt|^helm version|network-check|get service evtivity-csms/;
+  const rotated = { ...ENCRYPTED, rotation: 'true' };
+  const scenarios = [
+    [[], KEEP, ENCRYPTED],
+    [[], KEEP, { ...ENCRYPTED, mode: 'PERMISSIVE' }],
+    [['', '', '', '', ''], { ENCRYPT_TRAFFIC: 'true', CREDENTIAL_ROTATION: 'true', REDIS_TLS: 'true', ...AMBIENT_ISTIO }, rotated],
+    [['', '', '', '', ''], { ENCRYPT_TRAFFIC: 'true', STUB_NODE: 'n kind://x v1 containerd://2 {}' }, FRESH],
+    [['2', '', '', '', ''], { NETWORK_POLICY: 'true', STUB_CHECK: 'Failed' }, { ...RUNNING, policies: 'true' }],
+  ];
+  const jobs = [];
+  const reads = new Set();
+  for (const [answers, env, cluster] of scenarios) {
+    const good = await installAsync(answers, env, cluster);
+    assert.equal(good.status, 0, good.stdout);
+    const calls = good.calls.split('\n');
+    for (const read of new Set(calls.filter((l) => /^(kubectl get|helm (get|list|history|status))/.test(l) && !DECIDES_NOTHING.test(l)))) {
+      reads.add(read);
+      jobs.push(async () => {
+        const run = await installAsync(answers, { ...env, STUB_UNREADABLE: read }, cluster);
+        assert.notEqual(run.status, 0, `went on without: ${read}`);
+        assert.match(run.stdout, /could not read the state of the installed release/, read);
+        assert.ok(run.stdout.includes('the cluster said no'), read);
+        const after = run.calls.split('\n');
+        assert.ok(!after.slice(after.indexOf(read) + 1).some((l) => WRITE.test(l)), `changed something after: ${read}`);
+        if (!after.some((l) => WRITE.test(l))) assert.match(run.stdout, /Nothing was changed/, read);
+      });
+    }
+  }
+  assert.ok(reads.size > 25, `${reads.size} reads`);
+  const workers = Array.from({ length: Math.max(2, Math.floor(availableParallelism() / 2)) }, async () => {
+    for (let job = jobs.pop(); job != null; job = jobs.pop()) await job();
+  });
+  await Promise.all(workers);
+});
+
+test('stops when the installed release has no Redis URL, database URL or keys', () => {
+  for (const cluster of [ENCRYPTED, { ...RUNNING, rotation: 'true' }]) {
+    const run = install([], { ...KEEP, STUB_NO_URL: '1' }, cluster);
+    assert.equal(run.status, 1);
+    assert.match(run.stdout, /could not read .*: the Redis URL[\s\S]*Nothing was changed/);
+    assert.doesNotMatch(run.calls, /helm upgrade/);
+  }
+  const gone = install([], KEEP, { ...RUNNING, secret: 'my-secret' }, 'get secret my-secret');
+  assert.equal(gone.status, 1);
+  assert.doesNotMatch(gone.calls, /helm upgrade/);
 });

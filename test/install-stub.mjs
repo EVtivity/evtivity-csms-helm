@@ -1,6 +1,6 @@
 // Runs scripts/install.sh with stub helm and kubectl commands that hold the state of a cluster. The
 // tests are in install-*.test.mjs.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,30 +30,38 @@ tool=$(basename "$0")
 echo "$tool $*" >> "$STUB_DIR/calls"
 has() { cat "$STUB_DIR/$1"; }
 installed() { [ "$(has history)" != none ]; }
+if [ "$tool $*" = "$STUB_UNREADABLE" ]; then echo "the cluster said no" >&2; exit 1; fi
 case "$tool $*" in
   *"$STUB_FAIL"*) echo "the cluster said no"; exit 1 ;;
-  "kubectl get gatewayclass eg"*) exit 1 ;;
+  "kubectl get crd"*) echo crd ;;
   "kubectl get gateways.gateway"*) echo "$STUB_PROTOCOLS" ;;
-  "kubectl get secret evtivity-redis-tls"*) installed || exit 1 ;;
-  "kubectl get secret evtivity-ocpp-tls evtivity-css-tls"*) installed || exit 1 ;;
+  "kubectl get secret evtivity-ocpp-tls evtivity-css-tls evtivity-redis-tls"*)
+    ! installed || printf 'secret/evtivity-ocpp-tls\\nsecret/evtivity-css-tls\\nsecret/evtivity-redis-tls\\n' ;;
   "kubectl get secret evtivity-ocpp-tls --namespace"*) printf '%s' "$STUB_CERTIFICATE" ;;
   "kubectl get secret evtivity-credentials"*rotation-phase*) printf '%s' "$STUB_PHASE" ;;
-  "kubectl get secret"*)
+  "kubectl get secret"*jsonpath=*)
     installed || exit 0
-    case "$*" in *"secret evtivity-credentials"* | *"secret $(has secret) "* | *"secret evtivity-postgresql"* | *"secret evtivity-redis "* | *"secret evtivity-grafana"*) ;; *) exit 1 ;; esac
-    key=$(echo "$*" | sed 's/.*data.\\([A-Za-z_-]*\\).*/\\1/'); when=stored
-    case "$*" in *"secret evtivity-credentials"*) when=rotated ;; esac
-    case "$key" in
-      REDIS_URL_*) printf '%s://x:%s-%s@evtivity-redis-master:6379' "$(has scheme)" "$when" "$key" ;;
-      *DATABASE_URL) printf 'postgres://evtivity:%s-owner@evtivity-postgresql:5432/evtivity%s' "$when" "$(has options)" ;;
-      *) printf '%s-of-the-first-run-0123456789ab' "$key" ;;
-    esac | base64 ;;
+    entry() { printf '"%s":"%s"' "$1" "$(printf '%s' "$2" | base64 | tr -d '\\\n')"; }
+    urls() {
+      for user in API OCPP OCPI WORKER CSS; do
+        [ -n "$STUB_NO_URL" ] || { entry "REDIS_URL_$user" "$(has scheme)://x:$1-REDIS_URL_$user@evtivity-redis-master:6379"; printf ,; }
+      done
+      entry "$2" "postgres://evtivity:$1-owner@evtivity-postgresql:5432/evtivity$(has options)"
+    }
+    kept() { entry "$1" "$1-of-the-first-run-0123456789ab"; }
+    case "$3" in
+      evtivity-credentials) [ "$(has rotation)" = false ] || { printf '{'; urls rotated MIGRATE_DATABASE_URL; printf '}'; } ;;
+      evtivity-postgresql) printf '{'; kept password; printf '}' ;;
+      evtivity-redis) printf '{'; kept redis-password; printf '}' ;;
+      evtivity-grafana) printf '{'; kept admin-password; printf '}' ;;
+      "$(has secret)") printf '{'; urls stored DATABASE_URL; printf ,; kept JWT_SECRET; printf ,; kept SETTINGS_ENCRYPTION_KEY; printf '}' ;;
+    esac ;;
   "kubectl get deployment --namespace evtivity"*dataplane-mode*) [ "$(has mesh)" != ambient ] || echo "ambient ambient" ;;
   "kubectl get deployment --namespace evtivity"*/version*)
     if grep -q '^helm upgrade evtivity ' "$STUB_DIR/calls"; then printf 0.2.0; else printf 0.1.56; fi ;;
   "kubectl get deployment -l app=istiod"*PILOT_ENABLE_AMBIENT*) echo "$STUB_AMBIENT_ENV" ;;
   "kubectl get deployment -l app=istiod"*) echo "$STUB_ISTIOD" ;;
-  "kubectl get deployment evtivity-"*) echo "$STUB_MONITORING" ;;
+  "kubectl get deployment evtivity-grafana evtivity-loki"*) echo "$STUB_MONITORING" ;;
   "kubectl get peerauthentication evtivity-api"*) [ "$(has mode)" = none ] || has mode ;;
   "kubectl get cronjob"*) [ "$(has rotation)" = false ] || echo cronjob ;;
   "kubectl get networkpolicy"*) [ "$(has policies)" = false ] || echo networkpolicy ;;
@@ -78,7 +86,7 @@ case "$tool $*" in
   "helm version"*) printf '%s' "\${STUB_HELM:-v3.14.0}" ;;
   "helm status"*) installed || exit 1 ;;
   "helm history"*)
-    installed || exit 1
+    installed || { echo "Error: release: not found" >&2; exit 1; }
     printf 'REVISION\\tUPDATED\\tSTATUS\\tCHART\\n1\\tWed Dec 23\\t%s\\tevtivity-csms\\n' "$(has history)" ;;
   "helm uninstall evtivity "*) echo none > "$STUB_DIR/history" ;;
   "helm get values evtivity-redis"*) printf 'password: %s\\n' "\${STUB_REDIS_VALUES:-stored-REDIS_URL_API}" ;;
@@ -106,31 +114,48 @@ case "$tool $*" in
 esac
 `;
 
-/** Runs the script on a cluster (or on the one an earlier run left, its "cluster"). */
-export function install(answers, env = {}, cluster = FRESH, failOn = 'nothing') {
+/** A directory with the stub commands and the state of the cluster. */
+function prepare(env, cluster, failOn) {
   const dir = mkdtempSync(join(tmpdir(), 'install-'));
   dirs.push(dir);
   writeFileSync(join(dir, 'calls'), '');
   for (const [name, value] of Object.entries(cluster)) writeFileSync(join(dir, name), `${value}\n`);
-  for (const name of ['helm', 'kubectl']) {
-    writeFileSync(join(dir, name), STUB);
+  // The real openssl, with its calls written down. Waiting costs no time.
+  const openssl = `#!/bin/sh\necho "openssl $*" >> "${dir}/calls"\nPATH="\${PATH#*:}" exec openssl "$@"\n`;
+  for (const [name, text] of [['helm', STUB], ['kubectl', STUB], ['openssl', openssl], ['sleep', '#!/bin/sh\n']]) {
+    writeFileSync(join(dir, name), text);
     chmodSync(join(dir, name), 0o755);
   }
-  // The real openssl, with its calls written down.
-  writeFileSync(join(dir, 'openssl'), `#!/bin/sh\necho "openssl $*" >> "${dir}/calls"\nPATH="\${PATH#*:}" exec openssl "$@"\n`);
-  chmodSync(join(dir, 'openssl'), 0o755);
-  // Waiting costs no time here.
-  writeFileSync(join(dir, 'sleep'), '#!/bin/sh\n');
-  chmodSync(join(dir, 'sleep'), 0o755);
-  const run = spawnSync('bash', [script], {
-    input: answers.map((answer) => `${answer}\n`).join(''),
-    encoding: 'utf8',
+  return {
+    dir,
     env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir, STUB_DIR: dir, STUB_FAIL: failOn, STUB_CONTEXT: 'other', ...ANSWERED, ...env },
-  });
+  };
+}
+const inputOf = (answers) => answers.map((answer) => `${answer}\n`).join('');
+function result(run, dir, cluster) {
   const calls = readFileSync(join(dir, 'calls'), 'utf8');
   const releases = calls.split('\n').filter((l) => l.includes('--set fullnameOverride'));
   const after = Object.fromEntries(Object.keys(cluster).map((name) => [name, readFileSync(join(dir, name), 'utf8').trim()]));
   return { ...run, files: dir, calls, releases, release: releases[0], cluster: after };
+}
+
+/** Runs the script on a cluster (or on the one an earlier run left, its "cluster"). */
+export function install(answers, env = {}, cluster = FRESH, failOn = 'nothing') {
+  const at = prepare(env, cluster, failOn);
+  const run = spawnSync('bash', [script], { input: inputOf(answers), encoding: 'utf8', env: at.env });
+  return result(run, at.dir, cluster);
+}
+/** The same without waiting, for many runs at once. */
+export async function installAsync(answers, env = {}, cluster = FRESH) {
+  const at = prepare(env, cluster, 'nothing');
+  const child = spawn('bash', [script], { env: at.env });
+  let stdout = '';
+  child.stdout.on('data', (data) => (stdout += data));
+  child.stderr.resume();
+  child.stdin.on('error', () => {});
+  child.stdin.end(inputOf(answers));
+  const status = await new Promise((resolve) => child.on('close', resolve));
+  return result({ status, stdout }, at.dir, cluster);
 }
 
 export const KEEP = { ...ASKED, KEEP_SETTINGS: 'true' };

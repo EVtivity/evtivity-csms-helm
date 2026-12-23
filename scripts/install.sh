@@ -14,12 +14,9 @@ generate_secret() {
   openssl rand -base64 32 | tr -d '/+=' | cut -c1-32
 }
 
-# secret_value <secret> <key>: the decoded value, or nothing.
-secret_value() {
-  kubectl get secret "$1" --namespace "$NAMESPACE" -o "jsonpath={.data.$2}" 2>/dev/null | base64 --decode 2>/dev/null || true
-}
 # A value of an earlier install, else a new one: a second run must keep the settings key, which the
 # stored credentials need, and the passwords that the databases and the running pods use.
+# stored_or_new <variable that read_secrets sets> <key>
 stored_or_new() {
   local value
   value="$(secret_value "$1" "$2")"
@@ -29,6 +26,7 @@ stored_or_new() {
 # Runs an install step without its output and shows the output when the step fails.
 quiet() {
   local log="$WORK_DIR/step.log"
+  CHANGED=true
   if ! "$@" > "$log" 2>&1; then
     echo "" >&2
     echo "Error: this step failed: $1 $2 ${3:-}" >&2
@@ -52,14 +50,41 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 export HELM_REPOSITORY_CONFIG="$WORK_DIR/helm/repositories.yaml"
 export HELM_REPOSITORY_CACHE="$WORK_DIR/helm/cache"
 
+# --- Reading the cluster ---
+# Every read that a decision depends on goes through these. It has three results: a value, absent
+# (the API server says so), or not readable, which stops the script. A failed read never counts as
+# "not there" or "off". Call them on a line of their own: in $( ) or in a condition the stop is lost.
+CHANGED=false
+unreadable() { # unreadable <what>
+  echo "Error: could not read the state of the installed release: $1"
+  tail -n 5 "$WORK_DIR/read.log"
+  if [ "$CHANGED" = "false" ]; then echo "Nothing was changed."; else echo "Run this script again."; fi
+  exit 1
+}
+# read_cluster <kubectl or helm command...>: sets FOUND, empty when absent. A lookup by name needs
+# --ignore-not-found.
+read_cluster() {
+  : > "$WORK_DIR/read.log"
+  if FOUND="$("$@" 2> "$WORK_DIR/read.log")"; then return 0; fi
+  FOUND=""
+  grep -Eq "the server doesn't have a resource type|release: not found" "$WORK_DIR/read.log" || unreadable "$*"
+}
+# read_secret <variable> <secret>: its data, base64, as JSON.
+read_secret() {
+  read_cluster kubectl get secret "$2" --namespace "$NAMESPACE" --ignore-not-found -o 'jsonpath={.data}'
+  printf -v "$1" '%s' "$FOUND"
+}
+# secret_value <variable of read_secret> <key>: the decoded value, or nothing.
+secret_value() {
+  printf '%s' "${!1:-}" | sed -n "s/.*\"$2\":\"\([^\"]*\)\".*/\\1/p" | base64 --decode
+}
+
 # The value of global.platform that Istio's ambient mode needs, from the first node, or nothing.
-# ISTIO_PLATFORM overrides it.
+# ISTIO_PLATFORM overrides it. istio_platform <text of the node>
 istio_platform() {
-  local node
   if [ -n "${ISTIO_PLATFORM:-}" ]; then printf '%s' "$ISTIO_PLATFORM"; return; fi
-  node="$(kubectl get nodes -o 'jsonpath={.items[0].metadata.name} {.items[0].spec.providerID} {.items[0].status.nodeInfo.kubeletVersion} {.items[0].status.nodeInfo.containerRuntimeVersion} {.items[0].metadata.labels}')"
-  case "$node" in
-    *'"minikube.k8s.io/'*) case "$node" in *" docker://"*) printf minikube ;; esac ;;
+  case "$1" in
+    *'"minikube.k8s.io/'*) case "$1" in *" docker://"*) printf minikube ;; esac ;;
     *" gce://"* | *'"cloud.google.com/gke-'*) printf gke ;;
     k3d-*) printf k3d ;;
     *"+k3s"*) printf k3s ;;
@@ -140,7 +165,8 @@ PART_OF="app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/part-of=evtivit
 
 # --- A working install: upgrade only? ---
 # KEEP_SETTINGS=true or false skips the question.
-HISTORY="$(helm history "$RELEASE" --namespace "$NAMESPACE" 2>/dev/null || true)"
+read_cluster helm history "$RELEASE" --namespace "$NAMESPACE"
+HISTORY="$FOUND"
 INSTALLED=false
 if printf '%s\n' "$HISTORY" | grep -Eq '[[:space:]](deployed|superseded)[[:space:]]'; then INSTALLED=true; fi
 
@@ -161,10 +187,22 @@ in_cluster_host() {
 stored_value() {
   printf '%s' "$STORED_VALUES" | sed -n "s/.*$1.*/\\1/p"
 }
-exists() { [ -n "$(kubectl get "$1" "$2" --namespace "$NAMESPACE" --ignore-not-found -o name 2>/dev/null)" ]; }
+# read_secrets: the keys and passwords of an install, also of a first one that failed. Sets the
+# SECRET_ variables and SECRETS_PRESENT, the names of the certificate Secrets that exist.
+read_secrets() {
+  read_secret SECRET_CHART "$CHART_SECRET"
+  read_secret SECRET_CREDENTIALS "${RELEASE}-credentials"
+  read_secret SECRET_POSTGRESQL "${RELEASE}-postgresql"
+  read_secret SECRET_REDIS "${RELEASE}-redis"
+  read_secret SECRET_GRAFANA "${RELEASE}-grafana"
+  read_cluster kubectl get secret "${RELEASE}-ocpp-tls" "${RELEASE}-css-tls" "${RELEASE}-redis-tls" --namespace "$NAMESPACE" \
+    --ignore-not-found -o name
+  SECRETS_PRESENT=" $(printf '%s' "$FOUND" | tr '\n' ' ') "
+}
+present() { case "$SECRETS_PRESENT" in *" secret/$1 "*) return 0 ;; *) return 1 ;; esac; }
 
 # read_state: what is true in the cluster, for every decision and every message below. What was asked
-# for or stored may never have happened. Stops when it cannot read. Sets
+# for or stored may never have happened. Sets
 #   MESH_STATE          off; on; open (begun: a pod or a bundled database is still outside the mesh, or
 #                       nothing is refused yet)
 #   DATABASES_OUTSIDE   the bundled database pods in use that are not in the mesh
@@ -172,17 +210,15 @@ exists() { [ -n "$(kubectl get "$1" "$2" --namespace "$NAMESPACE" --ignore-not-f
 #   POLICY_ON, ROTATION_ON   true or false
 #   REDIS_TLS_ON        true when the services connect with rediss://, whatever redisTls.enabled says
 #   DATABASE_TLS_ON     true when the database URL asks for TLS (sslmode, ssl)
+#   MONITORING_ON, LOGS_ON   true when Grafana, or Loki, is installed
 #   HTTPS_ON            true when the gateway serves HTTPS, or is not the one of this chart
 #   CHART_SECRET        the Secret with the keys and URLs: the chart's own, or secrets.existingSecret
 #   MESH_STORED, POSTGRES_HOST_STORED, REDIS_HOST_STORED, REDIS_CA_STORED, OCPP_CERT_STORED   values
 read_state() {
-  local labels policies cron protocols outside name host pods
-  if ! STORED_VALUES="$(helm get values "$RELEASE" --namespace "$NAMESPACE" --all -o json | tr -d '\n')" ||
-    ! labels="$(kubectl get deployment --namespace "$NAMESPACE" -l "$PART_OF" \
-      -o 'jsonpath={.items[*].spec.template.metadata.labels.istio\.io/dataplane-mode}')"; then
-    echo "Error: could not read the state of the installed release. Nothing was changed."
-    exit 1
-  fi
+  local labels protocols name host pods url key
+  read_cluster helm get values "$RELEASE" --namespace "$NAMESPACE" --all -o json
+  STORED_VALUES="$(printf '%s' "$FOUND" | tr -d '\n')"
+  [ -n "$STORED_VALUES" ] || unreadable "helm get values $RELEASE is empty"
   MESH_STORED="$(stored_value '"mesh":"\([a-z]*\)"')"
   POSTGRES_HOST_STORED="$(stored_value '"dependencies":{[^}]*"postgresHost":"\([^"]*\)"')"
   REDIS_HOST_STORED="$(stored_value '"dependencies":{[^}]*"redisHost":"\([^"]*\)"')"
@@ -190,24 +226,46 @@ read_state() {
   OCPP_CERT_STORED="$(stored_value '"tls":{"certSecret":"\([^"]*\)","enabled":true,"port":')"
   CHART_SECRET="$(stored_value '"secrets":{[^}]*"existingSecret":"\([^"]*\)"')"
   CHART_SECRET="${CHART_SECRET:-${RELEASE}-secrets}"
-  protocols="$(kubectl get gateways.gateway.networking.k8s.io "$RELEASE" --namespace "$NAMESPACE" --ignore-not-found \
-    -o 'jsonpath={.spec.listeners[*].protocol}' 2>/dev/null || true)"
+
+  read_cluster kubectl get gateways.gateway.networking.k8s.io "$RELEASE" --namespace "$NAMESPACE" --ignore-not-found \
+    -o 'jsonpath={.spec.listeners[*].protocol}'
+  protocols="$FOUND"
   HTTPS_ON=false
   if printf '%s' "$STORED_VALUES" | grep -Eq '"protocol":"(HTTPS|TLS)"|"gateway":\{("annotations":\{[^}]*\},)?"create":false' ||
     printf '%s' "$protocols" | grep -Eq 'HTTPS|TLS'; then HTTPS_ON=true; fi
-  policies="$(kubectl get networkpolicy --namespace "$NAMESPACE" -l "$PART_OF" -o name)"
+  read_cluster kubectl get networkpolicy --namespace "$NAMESPACE" -l "$PART_OF" -o name
   POLICY_ON=false
-  [ -z "$policies" ] || POLICY_ON=true
-  cron="$(kubectl get cronjob "${RELEASE}-credential-rotation" --namespace "$NAMESPACE" --ignore-not-found -o name)"
+  [ -z "$FOUND" ] || POLICY_ON=true
+  read_cluster kubectl get cronjob "${RELEASE}-credential-rotation" --namespace "$NAMESPACE" --ignore-not-found -o name
   ROTATION_ON=false
-  [ -z "$cron" ] || ROTATION_ON=true
+  [ -z "$FOUND" ] || ROTATION_ON=true
+  read_cluster kubectl get deployment "${RELEASE}-grafana" "${RELEASE}-loki" --namespace "$NAMESPACE" --ignore-not-found -o name
+  MONITORING_ON=false LOGS_ON=false
+  case "$FOUND" in *"${RELEASE}-grafana"*) MONITORING_ON=true ;; esac
+  case "$FOUND" in *"${RELEASE}-loki"*) LOGS_ON=true ;; esac
+
+  read_secrets
+  for key in JWT_SECRET SETTINGS_ENCRYPTION_KEY; do
+    [ -n "$(secret_value SECRET_CHART "$key")" ] || unreadable "$key in the Secret $CHART_SECRET"
+  done
   REDIS_TLS_ON="$(stored_value '"redisTls":{[^}]*"enabled":\(true\)')"
   REDIS_TLS_ON="${REDIS_TLS_ON:-false}"
-  case "$(url_in_use REDIS_URL_API)" in rediss://*) REDIS_TLS_ON=true ;; esac
+  url="$(url_in_use REDIS_URL_API)"
+  # One URL for all services, up to 0.1.37.
+  [ -n "$url" ] || url="$(url_in_use REDIS_URL)"
+  case "$url" in
+    rediss://*) REDIS_TLS_ON=true ;;
+    redis://*) ;;
+    *) unreadable "the Redis URL of the api in its Secret" ;;
+  esac
+  url="$(url_in_use "$(owner_url_key)")"
+  [ -n "$url" ] || unreadable "$(owner_url_key) in its Secret"
+  DATABASE_OPTIONS=""
+  case "$url" in *\?*) DATABASE_OPTIONS="${url#*\?}" ;; esac
   DATABASE_TLS_ON=false
-  case "$(url_part "$(owner_url_key)" 3)" in
-    *\?*sslmode=disable* | *\?*ssl=false*) ;;
-    *\?*ssl*) DATABASE_TLS_ON=true ;;
+  case "$DATABASE_OPTIONS" in
+    *sslmode=disable* | *ssl=false*) ;;
+    *ssl*) DATABASE_TLS_ON=true ;;
   esac
 
   DATABASES_OUTSIDE=""
@@ -217,21 +275,27 @@ read_state() {
     [ "$name" = "postgresql" ] || host="$REDIS_HOST_STORED"
     in_cluster_host "$host" "$RELEASE-$([ "$name" = "redis" ] && echo redis-master || echo postgresql)" || continue
     pods="app.kubernetes.io/instance=${RELEASE}-${name},app.kubernetes.io/name=${name}"
-    outside="$(kubectl get pods --namespace "$NAMESPACE" -l "$pods,istio.io/dataplane-mode!=ambient" -o name)"
-    [ -z "$outside" ] || DATABASES_OUTSIDE="$DATABASES_OUTSIDE${DATABASES_OUTSIDE:+ }$name"
-    [ -z "$(kubectl get pods --namespace "$NAMESPACE" -l "$pods,istio.io/dataplane-mode=ambient" -o name)" ] || DATABASES_INSIDE=true
+    read_cluster kubectl get pods --namespace "$NAMESPACE" -l "$pods,istio.io/dataplane-mode!=ambient" -o name
+    [ -z "$FOUND" ] || DATABASES_OUTSIDE="$DATABASES_OUTSIDE${DATABASES_OUTSIDE:+ }$name"
+    read_cluster kubectl get pods --namespace "$NAMESPACE" -l "$pods,istio.io/dataplane-mode=ambient" -o name
+    [ -z "$FOUND" ] || DATABASES_INSIDE=true
   done
 
   MESH_STATE=off
+  read_cluster kubectl get deployment --namespace "$NAMESPACE" -l "$PART_OF" \
+    -o 'jsonpath={.items[*].spec.template.metadata.labels.istio\.io/dataplane-mode}'
+  labels="$FOUND"
   case "$labels" in *ambient*) ;; *) return 0 ;; esac
   MESH_STATE=open
-  [ "$(kubectl get peerauthentication "${RELEASE}-api" --namespace "$NAMESPACE" --ignore-not-found \
-    -o 'jsonpath={.spec.mtls.mode}')" = "STRICT" ] || return 0
-  [ -z "$(old_pods)$DATABASES_OUTSIDE" ] || return 0
+  read_cluster kubectl get peerauthentication "${RELEASE}-api" --namespace "$NAMESPACE" --ignore-not-found \
+    -o 'jsonpath={.spec.mtls.mode}'
+  [ "$FOUND" = "STRICT" ] || return 0
+  read_old_pods
+  [ -z "$FOUND$DATABASES_OUTSIDE" ] || return 0
   MESH_STATE=on
 }
-old_pods() {
-  kubectl get pods --namespace "$NAMESPACE" -l "$PART_OF,istio.io/dataplane-mode!=ambient" \
+read_old_pods() {
+  read_cluster kubectl get pods --namespace "$NAMESPACE" -l "$PART_OF,istio.io/dataplane-mode!=ambient" \
     --field-selector=status.phase=Running -o name
 }
 
@@ -239,7 +303,7 @@ old_pods() {
 wait_for_mesh() {
   local waited=0
   kubectl rollout status deployment -l "$PART_OF" --namespace "$NAMESPACE" --timeout=15m
-  while [ -n "$(old_pods)" ]; do
+  while read_old_pods; [ -n "$FOUND" ]; do
     if [ "$waited" -ge 600 ]; then
       echo "Error: old pods are still running, so the traffic between the services is not protected yet."
       echo "Every connection still works. Run this script again to finish."
@@ -281,13 +345,11 @@ report_protection() {
 # url_in_use <key, for example REDIS_URL_API>: from the credentials Secret with credential rotation,
 # else from the chart's.
 url_in_use() {
-  local secret="${CHART_SECRET:-${RELEASE}-secrets}"
-  [ "${ROTATION_ON:-false}" = "false" ] || secret="${RELEASE}-credentials"
-  secret_value "$secret" "$1"
+  if [ "$ROTATION_ON" = "true" ]; then secret_value SECRET_CREDENTIALS "$1"; else secret_value SECRET_CHART "$1"; fi
 }
-# url_part <key> <1 user, 2 password, 3 database with its options>.
+# url_part <key> <1 user, 2 password, 3 database>.
 url_part() {
-  url_in_use "$1" | sed -nE "s#^[a-z]+://([^:@/]*):([^@/]*)@[^/]*/?(.*)\$#\\$2#p"
+  url_in_use "$1" | sed -nE "s#^[a-z]+://([^:@/]*):([^@/]*)@[^/]*/?([^?]*).*\$#\\$2#p"
 }
 owner_url_key() { if [ "${ROTATION_ON:-false}" = "true" ]; then echo MIGRATE_DATABASE_URL; else echo DATABASE_URL; fi; }
 
@@ -306,10 +368,10 @@ installed_value() {
     POSTGRES_USER) url_part "$(owner_url_key)" 1 ;;
     POSTGRES_PASSWORD) url_part "$(owner_url_key)" 2 ;;
     POSTGRES_DB) url_part "$(owner_url_key)" 3 ;;
-    REDIS_PASSWORD) secret_value "${RELEASE}-redis" redis-password ;;
+    REDIS_PASSWORD) secret_value SECRET_REDIS redis-password ;;
     REDIS_*_PASSWORD) value="${1#REDIS_}"; url_part "REDIS_URL_${value%_PASSWORD}" 2 ;;
-    JWT_SECRET | SETTINGS_ENCRYPTION_KEY) secret_value "$CHART_SECRET" "$1" ;;
-    GRAFANA_ADMIN_PASSWORD) secret_value "${RELEASE}-grafana" admin-password ;;
+    JWT_SECRET | SETTINGS_ENCRYPTION_KEY) secret_value SECRET_CHART "$1" ;;
+    GRAFANA_ADMIN_PASSWORD) secret_value SECRET_GRAFANA admin-password ;;
   esac
 }
 # Variables of the full setup. An upgrade that keeps all settings applies none of them.
@@ -355,6 +417,7 @@ if [ "$INSTALLED" = "true" ]; then
     fi
     before="$(installed_version)"
     set_wait_args
+    CHANGED=true
     helm upgrade "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" --reset-then-reuse-values \
       ${STATE_ARGS[@]+"${STATE_ARGS[@]}"} \
       ${CSMS_WAIT_ARGS[@]+"${CSMS_WAIT_ARGS[@]}"}
@@ -378,12 +441,14 @@ fi
 
 if [ "$INSTALLED" = "false" ]; then
   MESH_STATE=off POLICY_ON=false ROTATION_ON=false REDIS_TLS_ON=false REDIS_CA_STORED="" DATABASES_INSIDE=false
-  DATABASE_TLS_ON=false OCPP_CERT_STORED="" CHART_SECRET="${RELEASE}-secrets"
+  DATABASE_TLS_ON=false OCPP_CERT_STORED="" CHART_SECRET="${RELEASE}-secrets" MONITORING_ON=false LOGS_ON=false
   POSTGRES_HOST_STORED="${RELEASE}-postgresql" REDIS_HOST_STORED="${RELEASE}-redis-master"
+  read_secrets
 fi
 if [ "$ROTATION_ON" = "true" ]; then
-  if [ "$(kubectl get secret "${RELEASE}-credentials" --namespace "$NAMESPACE" \
-    -o 'jsonpath={.metadata.annotations.evtivity\.com/rotation-phase}')" = "pending-rollout" ]; then
+  read_cluster kubectl get secret "${RELEASE}-credentials" --namespace "$NAMESPACE" --ignore-not-found \
+    -o 'jsonpath={.metadata.annotations.evtivity\.com/rotation-phase}'
+  if [ "$FOUND" = "pending-rollout" ]; then
     echo "Error: a credential rotation has not finished. Run this script again after it. Nothing was changed."
     exit 1
   fi
@@ -397,11 +462,11 @@ if [ "$ROTATION_ON" = "true" ]; then
 fi
 
 POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-}"
-REDIS_PASSWORD="${REDIS_PASSWORD:-$(stored_or_new "${RELEASE}-redis" redis-password)}"
-JWT_SECRET="${JWT_SECRET:-$(stored_or_new "$CHART_SECRET" JWT_SECRET)}"
-SETTINGS_ENCRYPTION_KEY="${SETTINGS_ENCRYPTION_KEY:-$(stored_or_new "$CHART_SECRET" SETTINGS_ENCRYPTION_KEY)}"
+REDIS_PASSWORD="${REDIS_PASSWORD:-$(stored_or_new SECRET_REDIS redis-password)}"
+JWT_SECRET="${JWT_SECRET:-$(stored_or_new SECRET_CHART JWT_SECRET)}"
+SETTINGS_ENCRYPTION_KEY="${SETTINGS_ENCRYPTION_KEY:-$(stored_or_new SECRET_CHART SETTINGS_ENCRYPTION_KEY)}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-$(generate_secret)}"
-GRAFANA_ADMIN_PASSWORD="${GRAFANA_ADMIN_PASSWORD:-$(stored_or_new "${RELEASE}-grafana" admin-password)}"
+GRAFANA_ADMIN_PASSWORD="${GRAFANA_ADMIN_PASSWORD:-$(stored_or_new SECRET_GRAFANA admin-password)}"
 
 POSTGRES_HOST="${POSTGRES_HOST:-}"
 POSTGRES_PORT="${POSTGRES_PORT:-5432}"
@@ -503,20 +568,28 @@ MESH=none
 
 # Installed with Helm or with istioctl, which leaves no Helm release, also under a revision name.
 ISTIO_INSTALLED=false
-if [ "$ISTIO_ENABLED" = "true" ] &&
-  [ -n "$(kubectl get deployment -l app=istiod --namespace istio-system -o name 2>/dev/null)" ]; then
-  ISTIO_INSTALLED=true
+NODE=""
+if [ "$ISTIO_ENABLED" = "true" ]; then
+  read_cluster kubectl get deployment -l app=istiod --namespace istio-system -o name
+  [ -z "$FOUND" ] || ISTIO_INSTALLED=true
+  if [ "$ISTIO_INSTALLED" = "false" ] && [ "$MESH" = "ambient" ]; then
+    read_cluster kubectl get nodes \
+      -o 'jsonpath={.items[0].metadata.name} {.items[0].spec.providerID} {.items[0].status.nodeInfo.kubeletVersion} {.items[0].status.nodeInfo.containerRuntimeVersion} {.items[0].metadata.labels}'
+    NODE="$FOUND"
+  fi
 fi
 
 # An Istio without its ambient parts would leave the pods unencrypted or cut off: stop before
 # anything changes, and never change an Istio that other applications may use.
 if [ "$MESH" = "ambient" ] && [ "$ISTIO_INSTALLED" = "true" ]; then
   missing=""
-  kubectl get deployment -l app=istiod --namespace istio-system \
-    -o 'jsonpath={.items[*].spec.template.spec.containers[*].env[?(@.name=="PILOT_ENABLE_AMBIENT")].value}' 2>/dev/null |
-    grep -q true || missing="$missing istiod with the ambient profile,"
-  [ -n "$(kubectl get pods -A -l k8s-app=istio-cni-node -o name 2>/dev/null)" ] || missing="$missing the Istio CNI plugin,"
-  [ -n "$(kubectl get pods -A -l app=ztunnel -o name 2>/dev/null)" ] || missing="$missing ztunnel,"
+  read_cluster kubectl get deployment -l app=istiod --namespace istio-system \
+    -o 'jsonpath={.items[*].spec.template.spec.containers[*].env[?(@.name=="PILOT_ENABLE_AMBIENT")].value}'
+  case "$FOUND" in *true*) ;; *) missing="$missing istiod with the ambient profile," ;; esac
+  read_cluster kubectl get pods -A -l k8s-app=istio-cni-node -o name
+  [ -n "$FOUND" ] || missing="$missing the Istio CNI plugin,"
+  read_cluster kubectl get pods -A -l app=ztunnel -o name
+  [ -n "$FOUND" ] || missing="$missing ztunnel,"
   if [ -n "$missing" ]; then
     echo "Error: the Istio of this cluster cannot encrypt the traffic between the services. It misses:${missing%,}."
     echo "Add the ambient parts first (README, \"Add the Ambient Parts to an Existing Istio\"), then run this script again."
@@ -560,7 +633,7 @@ fi
 # rediss://; set REDIS_TLS_CA_SECRET to a Secret with its CA in ca.crt when the
 # certificate is not from a public CA.
 if [ -z "${REDIS_TLS:-}" ] && [ "$INSTALL_REDIS" = "true" ]; then
-  REDIS_TLS="$(ask_yes_no "Serve the bundled Redis over TLS?" "$([ "$REDIS_TLS_ON" = "true" ] && echo y || echo n)")"
+  REDIS_TLS="$(ask_yes_no "Serve the bundled Redis over TLS?" "$(if [ "$REDIS_TLS_ON" = "true" ]; then echo y; else echo n; fi)")"
   if [ "$REDIS_TLS" = "false" ] && [ "$REDIS_TLS_ON" = "true" ]; then
     REDIS_TLS=""
     if confirm_off "TLS to Redis" REDIS_TLS; then REDIS_TLS=false; else REDIS_TLS=true; fi
@@ -575,12 +648,12 @@ fi
 
 # --- Install monitoring stack? ---
 # The default is what runs now.
-runs() { if exists deployment "${RELEASE}-$1"; then echo y; else echo n; fi; }
-MONITORING_ENABLED="$(ask_yes_no "Install monitoring stack (Prometheus + Grafana)?" "$(runs grafana)")"
+yn() { if [ "$1" = "true" ]; then echo y; else echo n; fi; }
+MONITORING_ENABLED="$(ask_yes_no "Install monitoring stack (Prometheus + Grafana)?" "$(yn "$MONITORING_ON")")"
 LOKI_ENABLED="false"
 ALLOY_ENABLED="false"
 if [ "$MONITORING_ENABLED" = "true" ]; then
-  LOKI_ENABLED="$(ask_yes_no "Also install log aggregation (Loki + Alloy)?" "$(runs loki)")"
+  LOKI_ENABLED="$(ask_yes_no "Also install log aggregation (Loki + Alloy)?" "$(yn "$LOGS_ON")")"
   ALLOY_ENABLED="$LOKI_ENABLED"
 fi
 
@@ -588,7 +661,7 @@ fi
 if [ "$INSTALL_POSTGRES" = "true" ]; then
   POSTGRES_HOST="${RELEASE}-postgresql"
   if [ "$ROTATION_ON" = "true" ]; then POSTGRES_PASSWORD="$(installed_value POSTGRES_PASSWORD)"; fi
-  POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(stored_or_new "${RELEASE}-postgresql" password)}"
+  POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(stored_or_new SECRET_POSTGRESQL password)}"
 elif [ -z "$POSTGRES_HOST" ]; then
   read -r -p "PostgreSQL host: " POSTGRES_HOST
   read -r -p "PostgreSQL port [$POSTGRES_PORT]: " answer
@@ -616,7 +689,7 @@ if [ "$DATABASE_TLS_ON" = "true" ]; then
   fi
   case "$POSTGRES_DB" in
     *\?*) ;;
-    *) options="$(url_part "$(owner_url_key)" 3)"; POSTGRES_DB="${POSTGRES_DB}?${options#*\?}" ;;
+    *) POSTGRES_DB="${POSTGRES_DB}?${DATABASE_OPTIONS}" ;;
   esac
 fi
 DATABASE_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}"
@@ -644,8 +717,7 @@ case "$POSTGRES_PASSWORD" in
 esac
 
 # The chart refuses shorter keys on a new install. An existing release keeps the keys it has.
-if { [ "${#JWT_SECRET}" -lt 32 ] || [ "${#SETTINGS_ENCRYPTION_KEY}" -lt 32 ]; } &&
-  ! helm status "$RELEASE" --namespace "$NAMESPACE" > /dev/null 2>&1; then
+if { [ "${#JWT_SECRET}" -lt 32 ] || [ "${#SETTINGS_ENCRYPTION_KEY}" -lt 32 ]; } && [ -z "$HISTORY" ]; then
   echo "Error: JWT_SECRET and SETTINGS_ENCRYPTION_KEY need at least 32 characters each."
   echo "Create one with: openssl rand -hex 32"
   exit 1
@@ -668,9 +740,8 @@ if [ -z "${OCPP_TLS_HOSTS:-}${OCPP_TLS_IPS:-}" ] && [ "${OCPP_CERT_STORED:-$OCPP
   KEEP_OCPP_TLS=true
   OCPP_TLS_SECRET="$OCPP_CERT_STORED"
   # The client certificate of the simulator is made with ours, so it may not exist.
-  kubectl get secret "$CSS_TLS_SECRET" --namespace "$NAMESPACE" > /dev/null 2>&1 || CSS_TLS=false
-elif [ -z "${OCPP_TLS_HOSTS:-}${OCPP_TLS_IPS:-}" ] &&
-  kubectl get secret "${RELEASE}-ocpp-tls" "${RELEASE}-css-tls" --namespace "$NAMESPACE" > /dev/null 2>&1; then
+  present "$CSS_TLS_SECRET" || CSS_TLS=false
+elif [ -z "${OCPP_TLS_HOSTS:-}${OCPP_TLS_IPS:-}" ] && present "$OCPP_TLS_SECRET" && present "$CSS_TLS_SECRET"; then
   KEEP_OCPP_TLS=true
 fi
 if [ -z "${OCPP_TLS_HOSTS:-}" ]; then
@@ -728,6 +799,22 @@ done
 
 echo ""
 
+# The last reads before anything changes.
+ENVOY_INSTALLED=false
+if [ "$GATEWAY_CLASS" = "eg" ]; then
+  read_cluster helm list -A
+  case "$FOUND" in *"eg "*) ENVOY_INSTALLED=true ;; esac
+fi
+POSTGRES_MEMORY=""
+REDIS_VALUES=""
+if [ "$INSTALLED" = "true" ]; then
+  read_cluster kubectl get statefulset "${RELEASE}-postgresql" --namespace "$NAMESPACE" --ignore-not-found \
+    -o 'jsonpath={.spec.template.spec.containers[0].resources.limits.memory}'
+  POSTGRES_MEMORY="$FOUND"
+  read_cluster helm get values "${RELEASE}-redis" --namespace "$NAMESPACE"
+  REDIS_VALUES="$FOUND"
+fi
+
 if [ "$GATEWAY_CLASS" = "istio" ]; then
   # --- Install Istio ---
   if [ "$ISTIO_INSTALLED" = "false" ]; then
@@ -736,7 +823,7 @@ if [ "$GATEWAY_CLASS" = "istio" ]; then
       --namespace istio-system --wait --timeout 5m)
     if [ "$MESH" = "ambient" ]; then
       ISTIO_ARGS+=(--set profile=ambient)
-      platform="$(istio_platform)"
+      platform="$(istio_platform "$NODE")"
       if [ "$platform" = "openshift" ]; then
         echo "Error: on OpenShift install Istio in ambient mode first, then run this script again:"
         echo "https://istio.io/latest/docs/ambient/install/platform-prerequisites/"
@@ -757,7 +844,7 @@ if [ "$GATEWAY_CLASS" = "istio" ]; then
   fi
 else
   # --- Install Envoy Gateway ---
-  if ! helm list -A 2>/dev/null | grep -q "eg "; then
+  if [ "$ENVOY_INSTALLED" = "false" ]; then
     echo "Installing Envoy Gateway..."
     quiet helm install eg oci://docker.io/envoyproxy/gateway-helm \
       --version v1.3.2 \
@@ -771,14 +858,16 @@ else
 fi
 
 # Ensure Gateway API CRDs are present
-if ! kubectl get crd gateways.gateway.networking.k8s.io >/dev/null 2>&1; then
+read_cluster kubectl get crd gateways.gateway.networking.k8s.io --ignore-not-found -o name
+if [ -z "$FOUND" ]; then
   echo "Installing Gateway API CRDs..."
   quiet kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/standard-install.yaml
   echo "Gateway API CRDs ready."
 fi
 
 # The Envoy Gateway chart creates no GatewayClass, and without one the Gateway gets no address.
-if [ "$GATEWAY_CLASS" = "eg" ] && ! kubectl get gatewayclass eg > /dev/null 2>&1; then
+read_cluster kubectl get gatewayclass "$GATEWAY_CLASS" --ignore-not-found -o name
+if [ "$GATEWAY_CLASS" = "eg" ] && [ -z "$FOUND" ]; then
   kubectl apply -f - > /dev/null <<EOF
 apiVersion: gateway.networking.k8s.io/v1
 kind: GatewayClass
@@ -790,6 +879,7 @@ EOF
 fi
 
 # The Secrets below need the namespace, also with external databases, where no Helm step made it yet.
+CHANGED=true
 kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f - > /dev/null
 
 # The bundled PostgreSQL and Redis follow the rules of the CSMS chart. Their own network policy goes:
@@ -813,13 +903,11 @@ fi
 if [ "$INSTALLED" = "true" ]; then
   restarts=""
   if [ "$MESH" = "ambient" ] && [ -n "$DATABASES_OUTSIDE" ]; then restarts="it joins the mesh"; fi
-  if [ "$INSTALL_POSTGRES" = "true" ] && [ "$(kubectl get statefulset "${RELEASE}-postgresql" --namespace "$NAMESPACE" \
-    --ignore-not-found -o 'jsonpath={.spec.template.spec.containers[0].resources.limits.memory}')" != "768Mi" ]; then
+  if [ "$INSTALL_POSTGRES" = "true" ] && [ -n "$POSTGRES_MEMORY" ] && [ "$POSTGRES_MEMORY" != "768Mi" ]; then
     restarts="$restarts${restarts:+, }PostgreSQL gets more memory"
   fi
   # Its chart restarts it when a password in its values changes, as after a credential rotation.
-  if [ "$INSTALL_REDIS" = "true" ] &&
-    ! helm get values "${RELEASE}-redis" --namespace "$NAMESPACE" 2>/dev/null | grep -qF -- "$REDIS_API_PASSWORD"; then
+  if [ "$INSTALL_REDIS" = "true" ] && [ -n "$REDIS_VALUES" ] && ! grep -qF -- "$REDIS_API_PASSWORD" <<< "$REDIS_VALUES"; then
     restarts="$restarts${restarts:+, }Redis takes over the rotated passwords"
   fi
   if [ -n "$restarts" ]; then
@@ -860,7 +948,7 @@ if [ "$REDIS_TLS" = "true" ] && [ "$INSTALL_REDIS" = "true" ]; then
     "*.${RELEASE}-redis-headless.${NAMESPACE}.svc.cluster.local"
     "localhost"
   )
-  if kubectl get secret "$REDIS_TLS_SECRET" --namespace "$NAMESPACE" > /dev/null 2>&1; then
+  if present "$REDIS_TLS_SECRET"; then
     # Keep the certificate the running Redis serves; a new CA would need a
     # Redis restart before the services trust it.
     echo "Redis TLS certificate exists ($REDIS_TLS_SECRET), keeping it."
@@ -1017,7 +1105,8 @@ fi
 # charts). The rotation job writes the new passwords there.
 ROTATION_ARGS=()
 if [ "$CREDENTIAL_ROTATION" = "true" ]; then
-  if kubectl get secret "${RELEASE}-redis-acl" --namespace "$NAMESPACE" > /dev/null 2>&1; then
+  read_cluster kubectl get secret "${RELEASE}-redis-acl" --namespace "$NAMESPACE" --ignore-not-found -o name
+  if [ -n "$FOUND" ]; then
     REDIS_ACL_KIND=Secret
     REDIS_ACL_NAME="${RELEASE}-redis-acl"
   else
