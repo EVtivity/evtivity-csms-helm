@@ -336,7 +336,7 @@ Raise `max_connections` on the database or lower the pool for the second case. T
 
 ### Database Storage
 
-The chart does not run PostgreSQL. `scripts/install.sh` installs the Bitnami PostgreSQL chart with its default volume size (8 Gi), which a large network outgrows. Size the database disk for your station count: set `primary.persistence.size` on that release, or size your own database.
+The chart does not run PostgreSQL. `scripts/install.sh` installs the Bitnami PostgreSQL chart with its default volume size (8 Gi), which a large network outgrows. It allows PostgreSQL 768 MB of memory (Bitnami preset `small`). Raise `primary.resources` for a large network. Size the database disk for your station count: set `primary.persistence.size` on that release, or size your own database.
 
 Every OCPP message is a row in `ocpp_message_logs`, heartbeats included, and every meter reading is a row in `meter_values`. On a test network of about 2,000 simulated stations that stayed connected, the database reached 90 GB: 57 GB in `ocpp_message_logs` (about 100 million rows at 30 days) and 32 GB in `meter_values` (about 61 million rows). The simulator in chaos mode (`css.env.mode: chaos`) and the demo data (`seedDemo`, 2,000 simulated stations) produce this kind of volume.
 

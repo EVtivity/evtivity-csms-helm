@@ -608,6 +608,8 @@ if [ "$MESH" = "ambient" ] || [ "$NETWORK_POLICY" = "true" ]; then
 fi
 
 # --- Install PostgreSQL ---
+# The Bitnami default allows 192 MB of memory: Kubernetes kills PostgreSQL there during a conformance
+# run. The preset small allows 768 MB.
 if [ "$INSTALL_POSTGRES" = "y" ]; then
   echo "Installing PostgreSQL..."
   helm repo add bitnami https://charts.bitnami.com/bitnami &>/dev/null || true
@@ -620,6 +622,7 @@ if [ "$INSTALL_POSTGRES" = "y" ]; then
     --set auth.password="$POSTGRES_PASSWORD" \
     --set auth.database="$POSTGRES_DB" \
     --set "primary.initdb.scripts.grant-schema\\.sql=GRANT CREATE ON DATABASE $POSTGRES_DB TO $POSTGRES_USER;" \
+    --set primary.resourcesPreset=small \
     ${POSTGRES_RULE_ARGS[@]+"${POSTGRES_RULE_ARGS[@]}"}
   echo "PostgreSQL ready."
 else

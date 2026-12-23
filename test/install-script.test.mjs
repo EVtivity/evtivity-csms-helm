@@ -85,7 +85,7 @@ test('uses the bundled servers with the default answers', () => {
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.release, /dependencies\.postgresHost=evtivity-postgresql /);
   assert.match(run.release, /dependencies\.redisHost=evtivity-redis-master /);
-  assert.match(run.calls, /helm upgrade --install evtivity-postgresql /);
+  assert.match(run.calls, /helm upgrade --install evtivity-postgresql .*primary\.resourcesPreset=small/);
 });
 
 test('asks for the connection details of external servers', () => {
