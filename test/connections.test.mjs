@@ -45,8 +45,8 @@ const MESH = { 'istio.enabled': true, 'istio.mesh': 'ambient' };
 const POLICIES = { 'networkPolicy.enabled': true };
 const GATEWAY = 'gateway';
 
-function template(values, dir = chart) {
-  const args = ['template', 't', dir, '--namespace', 'ns'];
+function template(values, dir = chart, flags = []) {
+  const args = ['template', 't', dir, '--namespace', 'ns', ...flags];
   for (const [k, v] of Object.entries({ fullnameOverride: 't', ...SECRETS, ...values })) args.push('--set', `${k}=${v}`);
   return spawnSync('helm', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 }
@@ -263,24 +263,92 @@ test('the simulator reaches the station TLS port through the Service it names', 
   assert.ok(!ofKind(render({}), 'Service').some((d) => d.spec.ports.some((p) => p.port === 8443)));
 });
 
-// helm template drops NOTES.txt, so a copy of the chart renders its text into a ConfigMap.
-test('the install notes say whether the traffic is protected', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'notes-'));
+/**
+ * A copy of the chart that renders what helm template cannot: the install notes as a document, and
+ * the answers of the cluster to lookup, by kind.
+ */
+function chartCopy(t, cluster = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'chart-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const name of ['Chart.yaml', 'values.yaml', 'templates', 'files', 'redis', 'dashboards', 'alerting']) {
     cpSync(join(chart, name), join(dir, name), { recursive: true });
   }
-  const text = readFileSync(join(chart, 'templates/NOTES.txt'), 'utf8');
-  writeFileSync(join(dir, 'templates/zz-notes.yaml'), `{{- define "zz.notes" }}${text}{{ end -}}\nkind: Notes\ntext: {{ include "zz.notes" . | quote }}\n`);
-  const notes = (values) => {
-    const run = template(values, dir);
-    assert.equal(run.status, 0, run.stderr);
-    return parseAllDocuments(run.stdout).map((d) => d.toJS()).find((d) => d?.kind === 'Notes').text;
-  };
+  for (const file of ['templates/_helpers.tpl', 'templates/istio/switch-guard.yaml']) {
+    const text = readFileSync(join(dir, file), 'utf8');
+    const answered = text.replace(/\(?lookup "[^"]+" "(\w+)" \S+ (?:""|\$name|\.Release\.Namespace)\)?/g, (_, kind) => `(\`${JSON.stringify(cluster[kind] ?? {})}\` | fromJson)`);
+    assert.doesNotMatch(answered, /lookup "/);
+    writeFileSync(join(dir, file), answered);
+  }
+  const notes = readFileSync(join(chart, 'templates/NOTES.txt'), 'utf8');
+  writeFileSync(join(dir, 'templates/zz-notes.yaml'), `{{- define "zz.notes" }}${notes}{{ end -}}\nkind: Notes\ntext: {{ include "zz.notes" . | quote }}\n`);
+  return dir;
+}
+function renderCopy(values, dir) {
+  const run = template(values, dir);
+  assert.equal(run.status, 0, run.stderr);
+  return parseAllDocuments(run.stdout).map((d) => d.toJS()).filter((d) => d != null);
+}
+const notesOf = (docs) => docs.find((d) => d.kind === 'Notes').text;
+
+test('the install notes say whether the traffic is protected', (t) => {
+  const dir = chartCopy(t);
+  const notes = (values) => notesOf(renderCopy(values, dir));
   assert.match(notes({}), /not encrypted and not restricted/);
   assert.match(notes(POLICIES), /not encrypted\. Network policies let/);
   assert.match(notes({ ...MESH, 'istio.peerAuthentication.mode': 'PERMISSIVE' }), /NOT protected yet/);
   assert.match(notes({ ...MESH, ...BUNDLED }), /encrypted, and each service accepts only/);
   assert.doesNotMatch(notes({ ...MESH, ...BUNDLED }), /external PostgreSQL/);
   assert.match(notes(MESH), /external PostgreSQL or Redis is not covered: use TLS/);
+});
+
+test('an upgrade keeps the rules of a namespace with Istio sidecars', (t) => {
+  const istio = { ...EVERYTHING, 'istio.enabled': true };
+  const kinds = ['AuthorizationPolicy', 'PeerAuthentication'];
+  for (const labels of [{ 'istio-injection': 'enabled' }, { 'istio.io/rev': 'stable' }]) {
+    const dir = chartCopy(t, { Namespace: { metadata: { labels } } });
+    const docs = renderCopy(istio, dir);
+    assert.deepEqual(ofKind(docs, 'PeerAuthentication').map((d) => [d.metadata.name, d.spec]), [['t', { mtls: { mode: 'STRICT' } }]]);
+    const rules = Object.fromEntries(ofKind(docs, 'AuthorizationPolicy').map((d) => [d.metadata.name, d.spec.rules[0].from.map((f) => f.source.principals.join())]));
+    const gateway = 'cluster.local/ns/ns/sa/t-istio';
+    const pod = 'cluster.local/ns/ns/sa/default';
+    assert.deepEqual(rules, {
+      't-api': [gateway], 't-ocpp': [gateway, pod], 't-ocpi': [gateway, pod], 't-csms': [gateway], 't-portal': [gateway],
+      't-css': [gateway], 't-ocpi-sim': [gateway], 't-ocpi-cpo-sim': [gateway],
+    });
+    // The rules name the account default, so the pods must keep it.
+    for (const [d, pt] of pods(docs)) if (d.kind === 'Deployment' && d.metadata.name !== 't-alloy') assert.equal(pt.spec.serviceAccountName, undefined);
+    assert.match(notesOf(docs), /keeps the\s+rules of earlier releases[\s\S]*istio\.mesh=ambient as the way forward/);
+    assert.ok(!renderCopy(EVERYTHING, dir).some((d) => kinds.includes(d.kind)));
+    const both = template({ ...istio, ...MESH }, dir);
+    assert.notEqual(both.status, 0);
+    assert.match(both.stderr, /still injects sidecars into the namespace ns/);
+  }
+  for (const labels of [{}, { 'istio-injection': 'disabled' }, { 'istio-injection': 'disabled', 'istio.io/rev': 'stable' }]) {
+    assert.ok(!renderCopy(istio, chartCopy(t, { Namespace: { metadata: { labels } } })).some((d) => kinds.includes(d.kind)));
+  }
+});
+
+test('refuses to turn the encryption on or off in one step', (t) => {
+  const pod = (name, labels, phase = 'Running') => ({
+    metadata: { name, labels: { 'app.kubernetes.io/instance': 't', 'app.kubernetes.io/part-of': 'evtivity-csms', ...labels } },
+    status: { phase },
+  });
+  const inMesh = { 'istio.io/dataplane-mode': 'ambient' };
+  const upgrade = (values, cluster, ...flags) => template(values, chartCopy(t, cluster), ['--is-upgrade', '--api-versions', 'security.istio.io/v1/PeerAuthentication', ...flags]);
+  const old = { Pod: { items: [pod('new', inMesh), pod('old', {})] } };
+  const permissive = { ...MESH, 'istio.peerAuthentication.mode': 'PERMISSIVE' };
+
+  assert.match(upgrade(MESH, old).stderr, /pod old is not in the mesh yet/);
+  assert.equal(upgrade(permissive, old).status, 0);
+  // Finished pods and pods of others do not count, and a pod that fails to start blocks no upgrade.
+  const others = { Pod: { items: [pod('new', inMesh, 'Pending'), pod('job', {}, 'Succeeded'), pod('other', { 'app.kubernetes.io/instance': 'x' }), { metadata: { name: 'bare' }, status: { phase: 'Running' } }] } };
+  assert.equal(upgrade(MESH, others).status, 0);
+
+  const deployment = (labels) => ({ spec: { template: { metadata: { labels } } } });
+  const on = (mode) => ({ Deployment: deployment(inMesh), PeerAuthentication: { spec: { mtls: { mode } } } });
+  const istio = { 'istio.enabled': true };
+  assert.match(upgrade(istio, on('STRICT')).stderr, /accept encrypted connections only/);
+  assert.equal(upgrade(istio, on('PERMISSIVE')).status, 0);
+  // An install of an earlier release has a STRICT PeerAuthentication, but no pod in the mesh.
+  assert.equal(upgrade(istio, { ...on('STRICT'), Deployment: deployment({}) }).status, 0);
 });

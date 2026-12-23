@@ -1,8 +1,11 @@
 {{- /*
 Refuses an upgrade that turns the encryption on or off in one step, because pods with and without it
-would then refuse each other during the rollout. Renders nothing. helm template and Argo CD cannot
+would then refuse each other during the rollout, and a mesh in a namespace with sidecars. Renders nothing. helm template and Argo CD cannot
 read the cluster, so they skip it (README, "Turn It On or Off").
 */}}
+{{- if and (include "evtivity-csms.mesh" .) (include "evtivity-csms.injectsSidecars" .) }}
+{{- fail (printf "istio.mesh=ambient: Istio still injects sidecars into the namespace %s. Remove its label istio-injection or istio.io/rev first." .Release.Namespace) }}
+{{- end }}
 {{- $strict := and (include "evtivity-csms.mesh" .) (eq (include "evtivity-csms.meshMode" .) "STRICT") }}
 {{- if and $strict .Release.IsUpgrade }}
 {{- range (lookup "v1" "Pod" .Release.Namespace "").items }}

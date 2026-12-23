@@ -537,6 +537,14 @@ helm install ztunnel ztunnel $CHARTS
 kubectl rollout restart deployment -n evtivity -l gateway.istio.io/managed
 ```
 
+##### Upgrade From 0.1.56 or Earlier
+
+Earlier releases rendered a `PeerAuthentication` and `AuthorizationPolicies` with `istio.enabled: true`. They work only on pods with an Istio sidecar, which neither the chart nor the script adds.
+
+- If you added sidecars yourself (namespace label `istio-injection=enabled` or `istio.io/rev`), the upgrade keeps these rules unchanged. The chart supports `istio.mesh: ambient` as the way forward. To switch, remove the label from the namespace, then turn the encryption on.
+- Without such a label, the upgrade removes the rules, which had no effect.
+- `helm template` and Argo CD cannot read the label. If you use sidecars with them, keep a copy of the rules (`helm get manifest evtivity -n evtivity`) in your own manifests before you upgrade.
+
 #### Network Policies with Envoy Gateway
 
 `networkPolicy.enabled: true` renders one ingress `NetworkPolicy` per service. The chart refuses it together with `istio.enabled: true`. It restarts no pod.

@@ -92,6 +92,24 @@ ambient
 {{- end }}
 
 {{/*
+"true" when Istio injects sidecars into the namespace of the release, by a label the operator set
+(istio-injection=enabled or istio.io/rev), and istio.mesh is off. Empty where the chart cannot read
+the cluster (helm template, Argo CD).
+*/}}
+{{- define "evtivity-csms.injectsSidecars" -}}
+{{- $namespace := lookup "v1" "Namespace" "" .Release.Namespace | default dict -}}
+{{- $labels := dig "metadata" "labels" dict $namespace | default dict -}}
+{{- if or (eq (get $labels "istio-injection" | toString) "enabled") (and (hasKey $labels "istio.io/rev") (ne (get $labels "istio-injection" | toString) "disabled")) -}}
+true
+{{- end -}}
+{{- end }}
+{{- define "evtivity-csms.sidecarNamespace" -}}
+{{- if and .Values.istio.enabled (not (include "evtivity-csms.mesh" .)) -}}
+{{- include "evtivity-csms.injectsSidecars" . -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 STRICT: only encrypted connections, and only the callers of evtivity-csms.connections. PERMISSIVE:
 the pods join the mesh, but nothing is refused yet, so old pods still reach new ones.
 */}}

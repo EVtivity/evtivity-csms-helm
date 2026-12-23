@@ -84,6 +84,11 @@ istio.peerAuthentication.mode=STRICT (to turn it on) or istio.mesh=none (to turn
 {{- if not (and $bundled.postgresql $bundled.redis) }}
 An external PostgreSQL or Redis is not covered: use TLS for its connections.
 {{- end }}
+{{- else if include "evtivity-csms.sidecarNamespace" . }}
+
+Traffic between the services: Istio injects sidecars into this namespace, so the chart keeps the
+rules of earlier releases for them. It supports istio.mesh=ambient as the way forward, which also
+covers PostgreSQL, Redis and the jobs (README, "Traffic Between the Services").
 {{- else if (.Values.networkPolicy | default dict).enabled }}
 
 Traffic between the services: not encrypted. Network policies let each service accept only the
