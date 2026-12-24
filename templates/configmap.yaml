@@ -192,7 +192,6 @@ data:
   WORKER_METRICS_PORT: {{ include "evtivity-csms.workerMetricsPort" . | quote }}
   {{- end }}
   OCPI_PORT: {{ .Values.ocpi.port | quote }}
-  OCPI_LOG_LEVEL: {{ .Values.ocpi.env.logLevel | quote }}
   {{- if .Values.ocpi.env.baseUrl }}
   OCPI_BASE_URL: {{ .Values.ocpi.env.baseUrl | quote }}
   {{- else if and .Values.ocpi.enabled $gw.hosts.ocpi }}
