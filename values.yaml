@@ -19,6 +19,7 @@ api:
     tag: ""
   port: 7102
   env:
+    # Log level of every service. The OCPP and OCPI servers can have their own.
     logLevel: info
     nodeEnv: production
     corsOrigin: ""
@@ -137,7 +138,8 @@ ocpp:
     # Annotations for the TLS LoadBalancer Service (e.g. AWS NLB config).
     serviceAnnotations: {}
   env:
-    logLevel: info
+    # Empty: the level of api.env.logLevel.
+    logLevel: ""
     maxConnectionsPerIp: 2500
     maxMessagesPerIpPerSecond: 5000
     # Upgrade requests from one IP (an IPv6 /64) whose authentication is still
@@ -196,7 +198,8 @@ ocpi:
     tag: ""
   port: 7104
   env:
-    logLevel: info
+    # Empty: the level of api.env.logLevel.
+    logLevel: ""
     baseUrl: ""
     countryCode: US
     partyId: EVT

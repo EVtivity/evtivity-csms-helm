@@ -51,6 +51,10 @@ spec:
                 name: {{ include "evtivity-csms.configMapName" . }}
           env:
             {{- include "evtivity-csms.credentialsEnv" (dict "context" . "component" "ocpi" "keys" (list "SETTINGS_ENCRYPTION_KEY")) | nindent 12 }}
+            {{- with .Values.ocpi.env.logLevel }}
+            - name: LOG_LEVEL
+              value: {{ . | quote }}
+            {{- end }}
           livenessProbe:
             tcpSocket:
               port: http

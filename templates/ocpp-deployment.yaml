@@ -61,6 +61,10 @@ spec:
             {{- end }}
           env:
             {{- include "evtivity-csms.credentialsEnv" (dict "context" . "component" "ocpp" "keys" (list "SETTINGS_ENCRYPTION_KEY")) | nindent 12 }}
+            {{- with .Values.ocpp.env.logLevel }}
+            - name: LOG_LEVEL
+              value: {{ . | quote }}
+            {{- end }}
             - name: OCPP_INSTANCE_ID
               valueFrom:
                 fieldRef:
