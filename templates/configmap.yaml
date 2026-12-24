@@ -102,6 +102,9 @@ data:
   {{- else if and (eq $proto "https") $ocppHost }}
   OCPP_STATION_TLS_URL: {{ printf "wss://%s" $ocppHost | quote }}
   {{- end }}
+  {{- if .Values.api.env.recaptchaDisabled }}
+  RECAPTCHA_DISABLED: "true"
+  {{- end }}
   {{- if .Values.api.env.cookieDomain }}
   COOKIE_DOMAIN: {{ .Values.api.env.cookieDomain | quote }}
   {{- end }}

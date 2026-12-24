@@ -55,6 +55,10 @@ api:
     # wss://<ocpp route host> when the gateway serves HTTPS, otherwise unset (the
     # upgrade is refused). Set it to the TLS LoadBalancer address for SP3 mTLS.
     stationTlsUrl: ""
+    # Way back in when reCAPTCHA refuses every sign-in (wrong keys, Google not
+    # reachable): true switches it off whatever Settings > Security says
+    # (RECAPTCHA_DISABLED, from CSMS v0.1.57). Correct the keys, then set it back.
+    recaptchaDisabled: false
     # Address other pods use to reach the API (API_BASE_URL), e.g. the worker's
     # conformance runs. Empty: http://<release>-api:<api.port>.
     internalUrl: ""
