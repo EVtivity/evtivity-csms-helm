@@ -700,9 +700,11 @@ an upgrade applies its rules, so they always count.
 {{- $v := .Values -}}
 {{- $monitoring := $v.monitoring.enabled -}}
 {{- /* Without a known gateway no rule may name one: an empty caller list would allow everyone. */ -}}
+{{- /* gatewayFrom names it for the network policies only, never for the mesh. */ -}}
 {{- $gateways := (include "evtivity-csms.gateways" . | fromYaml).gateways -}}
+{{- $np := $v.networkPolicy | default dict -}}
 {{- $on := dict
-  "gateway" (and $v.gatewayAPI.enabled (or $gateways ($v.networkPolicy | default dict).gatewayFrom) | empty | not)
+  "gateway" (and $v.gatewayAPI.enabled (or $gateways (and $np.enabled $np.gatewayFrom)) | empty | not)
   "api" $v.api.enabled "ocpp" $v.ocpp.enabled "ocpi" $v.ocpi.enabled "worker" $v.worker.enabled
   "css" $v.css.enabled "csms" $v.csms.enabled "portal" $v.portal.enabled
   "ocpi-sim" $v.ocpiSim.enabled "ocpi-cpo-sim" $v.ocpiCpoSim.enabled

@@ -126,11 +126,19 @@ test('both kinds of rules follow the values, with no rule for a service that is 
   // Without a gateway its rows go: an empty list of callers would admit everyone.
   assert.deepEqual(meshRows(render({ ...MESH, 'gatewayAPI.enabled': false })), ['api:7102 < portal worker', 'csms', 'ocpp:7103 < worker', 'portal', 'worker']);
   assert.ok(meshRows(render({ ...BUNDLED, ...MESH, 'api.port': 8102 })).includes('api:8102 < gateway portal worker'));
-  // The same when the user brings a Gateway but names none.
+  // The same when the user brings a Gateway but names none. The mesh refuses that: it could let no
+  // gateway in. gatewayFrom names one for the network policies only.
   const unnamed = { 'gatewayAPI.gateway.create': false, 'api.env.trustProxy': '10.0.0.0/8' };
-  for (const rows of [meshRows(render({ ...MESH, ...unnamed })), policyRows(render({ ...POLICIES, ...unnamed }))]) {
-    assert.deepEqual(rows, ['api:7102 < portal worker', 'csms', 'ocpp:7103 < worker', 'portal', 'worker']);
+  const from = { 'networkPolicy.gatewayFrom[0].podSelector.matchLabels.app': 'proxy' };
+  assert.deepEqual(policyRows(render({ ...POLICIES, ...unnamed })), ['api:7102 < portal worker', 'csms', 'ocpp:7103 < worker', 'portal', 'worker']);
+  for (const mode of ['STRICT', 'PERMISSIVE']) {
+    for (const values of [unnamed, { ...unnamed, ...from }]) {
+      refused({ ...MESH, ...values, 'istio.peerAuthentication.mode': mode }, /no Gateway is named[\s\S]*gatewayAPI\.parentRefs/);
+    }
   }
+  assert.ok(meshRows(render({ ...MESH, ...unnamed, ...from, 'gatewayAPI.parentRefs[0].name': 't' })).includes('csms:7100 < gateway'));
+  // Without gateway routes gatewayFrom counts for nothing in the mesh.
+  assert.deepEqual(meshRows(render({ ...MESH, ...from, 'gatewayAPI.enabled': false })), meshRows(render({ ...MESH, 'gatewayAPI.enabled': false })));
   // An external database has no pod to protect.
   assert.ok(!meshRows(render({ ...EVERYTHING, ...MESH, 'dependencies.postgresHost': 'db.example.com' })).some((r) => r.startsWith('postgresql')));
 });
