@@ -80,7 +80,7 @@ test('turns the encryption on and off for a running install in two steps', () =>
     assert.match(run.releases[1], new RegExp(`istio\\.mesh=${mesh} `));
     assert.doesNotMatch(run.releases[1], /PERMISSIVE/);
     const wait = run.calls.indexOf('rollout status deployment -l');
-    assert.ok(run.calls.indexOf(run.releases[0]) < wait && wait < run.calls.lastIndexOf(run.releases[1]));
+    assert.ok(run.calls.indexOf(run.releaseCalls[0]) < wait && wait < run.calls.lastIndexOf(run.releaseCalls[1]));
     // The databases never leave the mesh, so an interrupted switch leaves none outside.
     assert.equal(run.cluster.postgresql, 'ambient');
     assert.equal(run.cluster.redis, 'ambient');
@@ -91,7 +91,7 @@ test('turns the encryption on and off for a running install in two steps', () =>
 test('adds the rules only after the last old pod is gone', () => {
   const run = install(['', '', '', '', ''], { ENCRYPT_TRAFFIC: 'true', ...AMBIENT_ISTIO }, { ...RUNNING, oldpods: '2' });
   assert.equal(run.status, 0, run.stderr);
-  const between = run.calls.slice(run.calls.indexOf(run.releases[0]) + run.releases[0].length, run.calls.lastIndexOf(run.releases[1]));
+  const between = run.calls.slice(run.calls.indexOf(run.releaseCalls[0]) + run.releaseCalls[0].length, run.calls.lastIndexOf(run.releaseCalls[1]));
   assert.equal(between.match(/kubectl get pods --namespace evtivity .*!=ambient/g).length, 3);
 });
 

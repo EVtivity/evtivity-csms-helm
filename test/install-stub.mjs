@@ -1,7 +1,7 @@
 // Runs scripts/install.sh with stub helm and kubectl commands that hold the state of a cluster. The
 // tests are in install-*.test.mjs.
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
@@ -31,6 +31,14 @@ export const ENCRYPTED = { ...RUNNING, mesh: 'ambient', mode: 'STRICT', stored: 
 const STUB = `#!/bin/sh
 tool=$(basename "$0")
 echo "$tool $*" >> "$STUB_DIR/calls"
+# The values files with passwords, one copy per "helm upgrade", and who may read them.
+case "$tool $1" in "helm upgrade")
+  n=$(grep -c '^helm upgrade ' "$STUB_DIR/calls")
+  for arg in "$@"; do case "$arg" in */*-secrets.yaml | */redis-acl.yaml)
+    cat "$arg" >> "$STUB_DIR/secrets-$n"
+    echo "$arg $(ls -ln "$arg" | cut -c1-10) $(ls -ldn "$(dirname "$arg")" | cut -c1-10)" >> "$STUB_DIR/secret-files" ;;
+  esac; done ;;
+esac
 has() { cat "$STUB_DIR/$1"; }
 installed() { [ "$(has history)" != none ]; }
 if [ "$tool $*" = "$STUB_UNREADABLE" ]; then echo "the cluster said no" >&2; exit 1; fi
@@ -81,6 +89,7 @@ case "$tool $*" in
   "kubectl get deployment --namespace evtivity"*/version*)
     if grep -q '^helm upgrade evtivity ' "$STUB_DIR/calls"; then printf 0.2.0; else printf 0.1.56; fi ;;
   "kubectl get deployment -l app=istiod"*PILOT_ENABLE_AMBIENT*) echo "$STUB_AMBIENT_ENV" ;;
+  "kubectl get deployment -l app=istiod"*image*) echo "\${STUB_ISTIOD_IMAGE-docker.io/istio/pilot:1.32.2-distroless}" ;;
   "kubectl get deployment -l app=istiod"*) echo "$STUB_ISTIOD" ;;
   "kubectl get deployment evtivity-grafana evtivity-loki"*) echo "$STUB_MONITORING" ;;
   "kubectl get peerauthentication evtivity-api"*) [ "$(has mode)" = none ] || has mode ;;
@@ -88,6 +97,7 @@ case "$tool $*" in
   "kubectl get networkpolicy"*) [ "$(has policies)" = false ] || echo networkpolicy ;;
   "kubectl get statefulset evtivity-postgresql"*) [ "$(has memory)" = none ] || has memory ;;
   "kubectl get pods -A -l k8s-app=istio-cni-node"*) echo "$STUB_CNI" ;;
+  "kubectl get pods -A -l app=ztunnel"*image*) echo "\${STUB_ZTUNNEL_IMAGE-docker.io/istio/ztunnel:1.32.2-distroless}" ;;
   "kubectl get pods -A -l app=ztunnel"*) echo "$STUB_ZTUNNEL" ;;
   "kubectl get pods --namespace evtivity -l app.kubernetes.io/instance=evtivity-"*)
     database=$(echo "$*" | sed 's/.*name=\\([a-z]*\\),.*/\\1/'); installed || exit 0
@@ -124,6 +134,7 @@ case "$tool $*" in
     echo "$label" > "$STUB_DIR/$name"
     [ "$name" = redis ] || echo 768Mi > "$STUB_DIR/memory" ;;
   "helm upgrade "*)
+    if [ -n "$STUB_HANG" ] && [ "$3" = evtivity ]; then : > "$STUB_DIR/hanging"; exec /bin/sleep 30; fi
     [ "$3" != evtivity ] || { echo none > "$STUB_DIR/stored"; echo false > "$STUB_DIR/rotation"; }
     mode=STRICT
     for arg in "$@"; do case "$arg" in
@@ -161,7 +172,7 @@ esac
 `;
 
 /** A directory with the stub commands and the state of the cluster. */
-function prepare(env, cluster, failOn) {
+export function prepare(env, cluster, failOn) {
   const dir = mkdtempSync(join(tmpdir(), 'install-'));
   dirs.push(dir);
   writeFileSync(join(dir, 'calls'), '');
@@ -173,17 +184,40 @@ function prepare(env, cluster, failOn) {
     writeFileSync(join(dir, name), text);
     chmodSync(join(dir, name), 0o755);
   }
+  // Commands whose arguments a test wants to see.
+  for (const name of (env.STUB_WATCH ?? '').split(' ').filter(Boolean)) {
+    writeFileSync(join(dir, name), `#!/bin/sh\nprintf '%s\\n' "${name} $*" >> "${dir}/calls"\nPATH="\${PATH#*:}" exec ${name} "$@"\n`);
+    chmodSync(join(dir, name), 0o755);
+  }
   return {
     dir,
     env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir, STUB_DIR: dir, STUB_FAIL: failOn, STUB_FAIL_LATE: 'nothing', STUB_CONTEXT: 'other', STUB_TLS_SECRET: 'none', STUB_HELM_VALUES: helmValues, ...ANSWERED, ...env },
   };
 }
+/** Block YAML of nested maps as "a.b=value ", quotes removed. Lists are left out. */
+function flat(text) {
+  const path = [];
+  let out = '';
+  for (const line of text.split('\n')) {
+    const [, indent, key, value] = /^( *)([\w-]+):(?: (.*))?$/.exec(line) ?? [];
+    if (key == null) continue;
+    path.length = indent.length / 2;
+    path.push(key);
+    if (value != null) out += `${path.join('.')}=${value.replace(/^'(.*)'$/, '$1').replaceAll("''", "'")} `;
+  }
+  return out;
+}
 const inputOf = (answers) => answers.map((answer) => `${answer}\n`).join('');
 function result(run, dir, cluster) {
   const calls = readFileSync(join(dir, 'calls'), 'utf8');
-  const releases = calls.split('\n').filter((l) => l.includes('--set fullnameOverride'));
+  // Each "helm upgrade" with the values of its first file with passwords in place of "-f <file>", as "path=value ".
+  const upgrades = calls.split('\n').filter((l) => l.startsWith('helm upgrade ')).map((line, i) => {
+    const file = join(dir, `secrets-${i + 1}`);
+    return existsSync(file) ? line.replace(/-f \S+-secrets\.yaml /, () => flat(readFileSync(file, 'utf8'))) : line;
+  });
+  const releases = upgrades.filter((l) => l.includes('--set fullnameOverride'));
   const after = Object.fromEntries(Object.keys(cluster).map((name) => [name, readFileSync(join(dir, name), 'utf8').trim()]));
-  return { ...run, files: dir, calls, releases, release: releases[0], cluster: after };
+  return { ...run, files: dir, calls, upgrades, releases, releaseCalls: calls.split('\n').filter((l) => l.includes('--set fullnameOverride')), release: releases[0], cluster: after };
 }
 
 /** Runs the script on a cluster (or on the one an earlier run left, its "cluster"). */

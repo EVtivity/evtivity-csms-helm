@@ -1,12 +1,13 @@
 // scripts/install.sh and uninstall.sh: questions, external servers, passwords, certificates.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { connect, createServer } from 'node:tls';
-import { ASKED, CHANGES, dirs, FRESH, install, KEEP, RUNNING, script } from './install-stub.mjs';
+import { parse } from 'yaml';
+import { ASKED, CHANGES, dirs, FRESH, install, KEEP, prepare, RUNNING, script } from './install-stub.mjs';
 
 test('uses the bundled servers with the default answers', () => {
   const run = install(['', '', '', '', '']);
@@ -129,14 +130,14 @@ test('a full second run keeps the passwords the pods use', () => {
     assert.match(second.release, url(service, 'stored'));
     assert.match(rotated.release, url(service, 'rotated'));
   }
-  assert.match(second.calls, /evtivity-redis .*auth\.password=redis-password-of-the-first-run/);
+  assert.match(second.upgrades.join('\n'), /evtivity-redis .*auth\.password=redis-password-of-the-first-run/);
   // Rotation stays on, and the owner password is the one it set.
   assert.match(rotated.release, /credentialRotation\.enabled=true/);
   assert.match(rotated.release, /databaseUrl=postgres:\/\/evtivity:rotated-owner@/);
   assert.doesNotMatch(rotated.calls, /delete secret evtivity-credentials/);
   const off = install(['', '', '', '', ''], { CREDENTIAL_ROTATION: 'false' }, { ...RUNNING, rotation: 'true' });
   assert.match(off.release, url('api', 'rotated'));
-  assert.ok(off.calls.indexOf('delete secret evtivity-credentials') > off.calls.indexOf(off.release));
+  assert.ok(off.calls.indexOf('delete secret evtivity-credentials') > off.calls.indexOf('--set fullnameOverride'));
 
   const running = install(['', '', '', '', ''], { STUB_PHASE: 'pending-rollout' }, { ...RUNNING, rotation: 'true' });
   assert.equal(running.status, 1);
@@ -322,4 +323,114 @@ test('uninstall removes the accounts that Helm keeps, and takes yes in any form'
   assert.match(uninstall('y', 'YES').calls, /delete pvc/);
   assert.equal(uninstall('no').calls, '');
   assert.equal(uninstall('').calls, '');
+});
+
+/** The files with passwords that helm got: path, mode of the file, mode of the folder. */
+const secretFiles = (dir) => readFileSync(join(dir, 'secret-files'), 'utf8').trim().split('\n').map((l) => l.split(' '));
+
+test('no command gets a password or key as an argument, and only the user can read the files', () => {
+  const given = Object.fromEntries(
+    ['POSTGRES_PASSWORD', 'REDIS_PASSWORD', 'JWT_SECRET', 'SETTINGS_ENCRYPTION_KEY', 'GRAFANA_ADMIN_PASSWORD', 'ADMIN_PASSWORD',
+      ...['API', 'OCPP', 'OCPI', 'WORKER', 'CSS'].map((u) => `REDIS_${u}_PASSWORD`)].map((name) => [name, `mine-${name}-0123456789abcdef0123456789`]),
+  );
+  const watch = { STUB_WATCH: 'grep sed awk tr cut base64', REDIS_TLS: 'true' };
+  const mesh = { STUB_ISTIOD: 'deployment/istiod', STUB_AMBIENT_ENV: 'true', STUB_CNI: 'x', STUB_ZTUNNEL: 'x', ENCRYPT_TRAFFIC: 'true' };
+  for (const [env, cluster, secrets, files] of [
+    [{ ...given, CREDENTIAL_ROTATION: 'true' }, FRESH, Object.values(given), 4],
+    [{}, FRESH, [], 4],
+    [{}, { ...RUNNING, rotation: 'true' }, ['rotated-owner', 'rotated-REDIS_URL_API', 'JWT_SECRET-of', 'KEY-of', 'password-of'], 4],
+    // Turning the encryption on upgrades twice.
+    [mesh, RUNNING, ['stored-owner', 'stored-REDIS_URL_API', 'JWT_SECRET-of', 'KEY-of', 'password-of'], 5],
+  ]) {
+    const run = install(['', '', '', '', ''], { ...watch, ...env }, cluster);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    // Every value of the files, generated ones too, and the passwords inside the URLs.
+    const values = [...run.upgrades.join(' ').matchAll(/(?:password|Password|jwtSecret|settingsEncryptionKey|databaseUrl|redisUrls\.\w+)=(\S+)/g)].map((m) => m[1]);
+    assert.ok(values.length >= 10, `${values.length} values`);
+    for (const value of [...secrets, ...values, ...values.flatMap((v) => /:([^:@/]+)@/.exec(v)?.[1] ?? [])]) {
+      assert.ok(!run.calls.includes(value), `an argument holds ${value}`);
+    }
+    const seen = secretFiles(run.files);
+    assert.equal(seen.length, files);
+    for (const [path, file, folder] of seen) {
+      assert.equal(file, '-rw-------', path);
+      assert.equal(folder, 'drwx------', path);
+      assert.ok(!existsSync(path), `left behind: ${path}`);
+    }
+  }
+});
+
+test('an upgrade that keeps the settings passes no password at all', () => {
+  const run = install([], { ...KEEP, STUB_WATCH: 'grep sed awk tr cut base64' }, RUNNING);
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(!existsSync(join(run.files, 'secret-files')));
+  assert.doesNotMatch(run.calls, /stored-|of-the-first-run/);
+});
+
+test('Helm reads the files as the passwords they hold', () => {
+  const odd = `it's "5" \\ # {a}, %40: 012`;
+  const functions = readFileSync(script, 'utf8').match(/^yaml_text\(\)[\s\S]*?^password_values.*$/m)[0];
+  const text = spawnSync('bash', ['-c', `${functions}\npassword_values "$1"`, 'x', odd], { encoding: 'utf8' }).stdout;
+  assert.equal(parse(text).auth.password, odd);
+});
+
+test('removes the files with passwords when it is stopped', async () => {
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    const { path, code } = await stopped(signal);
+    assert.notEqual(code, 0);
+    assert.ok(!existsSync(path), `${signal} left ${path}`);
+  }
+  // A step that fails, too.
+  const failed = install(['', '', '', '', ''], { STUB_FAIL_LATE: 'fullnameOverride' });
+  assert.notEqual(failed.status, 0);
+  for (const [path] of secretFiles(failed.files)) assert.ok(!existsSync(path));
+});
+
+/** Ends a run while Helm installs the CSMS, as Ctrl+C or a closed terminal does: the whole group gets it. */
+async function stopped(signal) {
+  const at = prepare({ STUB_HANG: '1' }, FRESH, 'nothing');
+  const child = spawn('bash', [script], { env: at.env, detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+  child.stdin.on('error', () => {});
+  child.stdin.end('\n\n\n\n\n');
+  const ended = new Promise((resolve) => child.on('close', (code, by) => resolve(code ?? by)));
+  const hanging = join(at.dir, 'hanging');
+  for (let i = 0; !existsSync(hanging); i++) {
+    assert.ok(i < 1500, 'the install did not start');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  const path = secretFiles(at.dir).at(-1)[0];
+  assert.match(path, /csms-secrets\.yaml$/);
+  assert.ok(existsSync(path));
+  process.kill(-child.pid, signal);
+  return { path, code: await ended };
+}
+
+test('asks before it goes on with an Istio that misses security fixes', () => {
+  const run = (pilot, answers = ['', '', '', '', ''], env = {}, cluster = FRESH) =>
+    install(answers, { STUB_ISTIOD: 'deployment/istiod', STUB_ISTIOD_IMAGE: `docker.io/istio/pilot:${pilot}`, STUB_ZTUNNEL_IMAGE: '', ...env }, cluster);
+  for (const old of ['1.32.1-distroless', '1.31.5', '1.30.10', '1.9.0']) {
+    const no = run(old, ['', '', '', '', '', '']);
+    assert.equal(no.status, 1, old);
+    assert.match(no.stdout, new RegExp(`Istio ${old.replace('-distroless', '')} is installed and misses security fixes[\\s\\S]*Nothing was changed`));
+    assert.doesNotMatch(no.calls, CHANGES);
+    assert.equal(run(old, ['', 'y', '', '', '', '']).status, 0);
+    assert.equal(run(old, undefined, { ACCEPT_OLD_ISTIO: 'true' }).status, 0);
+  }
+  for (const good of ['1.32.2', '1.31.6-distroless', '1.32.10', '1.33.0', '2.0.0']) {
+    const quiet = run(good);
+    assert.equal(quiet.status, 0, good);
+    assert.doesNotMatch(quiet.stdout, /NOTE/);
+  }
+  // The rules are applied by ztunnel, which can be older than istiod.
+  assert.match(run('1.32.2', ['', '', '', '', '', ''], { STUB_ZTUNNEL_IMAGE: 'hub/ztunnel:1.32.2 hub/ztunnel:1.32.0' }).stdout, /Istio 1\.32\.0 is installed/);
+  // A version that no image names is said, and stops nothing.
+  const unknown = install(['', '', '', '', ''], { STUB_ISTIOD: 'deployment/istiod', STUB_ISTIOD_IMAGE: 'hub/pilot@sha256:1234', STUB_ZTUNNEL_IMAGE: '' });
+  assert.equal(unknown.status, 0);
+  assert.match(unknown.stdout, /version of the installed Istio is not known/);
+  // An upgrade that keeps the settings says it and goes on.
+  const values = { ...RUNNING, values: JSON.stringify({ old: true }) };
+  const kept = run('1.31.2', [], KEEP, values);
+  assert.equal(kept.status, 0, kept.stdout + kept.stderr);
+  assert.match(kept.stdout, /upgraded:[\s\S]*Istio 1\.31\.2 is installed/);
+  assert.doesNotMatch(run('1.32.2', [], KEEP, values).stdout, /NOTE/);
 });

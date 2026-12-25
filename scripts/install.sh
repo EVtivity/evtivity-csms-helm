@@ -6,7 +6,7 @@ NAMESPACE="evtivity"
 CHART_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=SCRIPTDIR/lib.sh
 source "$CHART_DIR/scripts/lib.sh"
-for variable in KEEP_SETTINGS ALLOW_INSECURE_HTTP ENCRYPT_TRAFFIC NETWORK_POLICY CREDENTIAL_ROTATION REDIS_TLS CSMS_WAIT; do
+for variable in KEEP_SETTINGS ALLOW_INSECURE_HTTP ACCEPT_OLD_ISTIO ENCRYPT_TRAFFIC NETWORK_POLICY CREDENTIAL_ROTATION REDIS_TLS CSMS_WAIT; do
   yes_no_variable "$variable"
 done
 
@@ -44,7 +44,8 @@ source "$CHART_DIR/scripts/domain.sh"
 REDIS_ACL_RULES="$CHART_DIR/redis/acl-rules.conf"
 REDIS_ACL_USERS="api ocpp ocpi worker css"
 
-# Temporary files (certificates, Redis ACL values with passwords), removed on exit.
+# Temporary files (certificates, values with passwords), readable by this user only. The EXIT trap also
+# runs when Ctrl+C, a closed terminal or a kill ends the script.
 WORK_DIR=$(mktemp -d)
 trap 'end_forward; rm -rf "$WORK_DIR"' EXIT
 
@@ -146,6 +147,24 @@ redis_acl_values() {
   done < "$REDIS_ACL_RULES"
 }
 
+# Passwords, keys and URLs that hold a password go to Helm in a file, never as an argument: every user of
+# this machine can read the arguments of a running command.
+yaml_text() {
+  local quote="'"
+  printf "'%s'" "${1//$quote/$quote$quote}"
+}
+csms_secret_values() {
+  local user
+  printf 'secrets:\n  databaseUrl: %s\n' "$(yaml_text "$DATABASE_URL")"
+  printf '  jwtSecret: %s\n' "$(yaml_text "$JWT_SECRET")"
+  printf '  settingsEncryptionKey: %s\n  redisUrls:\n' "$(yaml_text "$SETTINGS_ENCRYPTION_KEY")"
+  for user in $REDIS_ACL_USERS; do printf '    %s: %s\n' "$user" "$(yaml_text "$(redis_url_of "$user")")"; done
+  printf 'monitoring:\n  grafana:\n    adminPassword: %s\n' "$(yaml_text "$GRAFANA_ADMIN_PASSWORD")"
+  printf 'initialAdmin:\n  password: %s\n' "$(yaml_text "$ADMIN_PASSWORD")"
+}
+# password_values <password>: for the charts of PostgreSQL and Redis.
+password_values() { printf 'auth:\n  password: %s\n' "$(yaml_text "$1")"; }
+
 echo "Release:   $RELEASE"
 echo "Namespace: $NAMESPACE"
 echo ""
@@ -174,6 +193,37 @@ old_envoy_gateway() {
       echo "applications may use it. Upgrade it: https://gateway.envoyproxy.io/docs/install/install-helm/"
       ;;
   esac
+}
+
+ISTIOD_IMAGES=(kubectl get deployment -l app=istiod --namespace istio-system
+  -o 'jsonpath={.items[*].spec.template.spec.containers[*].image}')
+ZTUNNEL_IMAGES=(kubectl get pods -A -l app=ztunnel -o 'jsonpath={.items[*].spec.containers[*].image}')
+istio_images() { "${ISTIOD_IMAGES[@]}" && echo && "${ZTUNNEL_IMAGES[@]}"; }
+# old_istio <images of istiod and ztunnel>: prints the oldest version among them when it misses security
+# fixes that the rules between the services and the gateway need: older than 1.32.2, and not 1.31.6 or
+# later of the 1.31 line, which has them too. Prints "unknown" when no image names its version.
+old_istio() {
+  local version
+  version="$(printf '%s\n' "$1" | tr ' ' '\n' | sed -nE 's/.*(pilot|ztunnel)[^:\/]*:v?([0-9]+\.[0-9]+\.[0-9]+).*/\2/p' | sort -V | head -n 1)"
+  case "$version" in
+    "") echo unknown ;;
+    1.31.[0-5]) echo "$version" ;;
+    1.31.*) ;;
+    *) [ "$(printf '%s\n' 1.32.2 "$version" | sort -V | head -n 1)" = "1.32.2" ] || echo "$version" ;;
+  esac
+}
+# istio_note <what old_istio prints>
+istio_note() {
+  case "$1" in
+    "") return 0 ;;
+    unknown) echo "NOTE: the version of the installed Istio is not known. It needs 1.32.2 or later (or 1.31.6 or later of 1.31)." ;;
+    *)
+      echo "NOTE: Istio $1 is installed and misses security fixes. In versions before 1.32.2 (1.31.6 in the 1.31"
+      echo "line) a pod may pass for another service, and rules may not apply."
+      ;;
+  esac
+  echo "This script does not change it, because other applications may use it. Upgrade it:"
+  echo "https://istio.io/latest/docs/setup/upgrade/"
 }
 
 # check_kubernetes_for_envoy <minor version of Kubernetes>: stops when the cluster is older than the
@@ -479,6 +529,10 @@ if [ "$INSTALLED" = "true" ]; then
     echo "EVtivity CSMS upgraded: ${before:-unknown} -> $(installed_version)"
     report_protection "$ENCRYPTED"
     old_envoy_gateway "$(helm list -n envoy-gateway-system 2>/dev/null || true)"
+    if [ "$(stored_value '"gatewayClassName":"\([^"]*\)"')" = "istio" ]; then
+      images="$(istio_images 2>/dev/null || true)"
+      [ -z "$images" ] || istio_note "$(old_istio "$images")"
+    fi
     if [ "$DOMAIN_ASKED" = "true" ]; then
       OCPP_TLS_SECRET="${OCPP_CERT_STORED:-${RELEASE}-ocpp-tls}"
       show_addresses
@@ -673,6 +727,21 @@ if [ "$MESH" = "ambient" ] && [ "$ISTIO_INSTALLED" = "true" ]; then
   fi
 fi
 
+# ACCEPT_OLD_ISTIO=true skips the question.
+if [ "$ISTIO_INSTALLED" = "true" ]; then
+  read_cluster "${ISTIOD_IMAGES[@]}"
+  images="$FOUND"
+  read_cluster "${ZTUNNEL_IMAGES[@]}"
+  old="$(old_istio "$images $FOUND")"
+  istio_note "$old"
+  if [ -n "$old" ] && [ "$old" != "unknown" ] && [ "${ACCEPT_OLD_ISTIO:-false}" != "true" ]; then
+    if [ "$(ask_yes_no "Go on with Istio $old?" n)" = "false" ]; then
+      echo "Nothing was changed."
+      exit 1
+    fi
+  fi
+fi
+
 # --- Domain and certificate ---
 # DOMAIN, TLS_SECRET or TLS_ISSUER and the variables in scripts/domain.sh skip the questions.
 resolve_domain true
@@ -794,7 +863,7 @@ if [ -z "$POSTGRES_HOST" ] || [ -z "$REDIS_HOST" ]; then
   exit 1
 fi
 
-# The password becomes part of a URL and of a Helm --set value.
+# The password becomes part of a URL.
 case "$POSTGRES_PASSWORD" in
   "" | *[!A-Za-z0-9._~%-]*)
     echo "Error: the PostgreSQL password may hold only letters, digits and . _ ~ -"
@@ -1004,7 +1073,7 @@ if [ "$INSTALLED" = "true" ]; then
     restarts="$restarts${restarts:+, }PostgreSQL gets more memory"
   fi
   # Its chart restarts it when a password in its values changes, as after a credential rotation.
-  if [ "$INSTALL_REDIS" = "true" ] && [ -n "$REDIS_VALUES" ] && ! grep -qF -- "$REDIS_API_PASSWORD" <<< "$REDIS_VALUES"; then
+  if [ "$INSTALL_REDIS" = "true" ] && [ -n "$REDIS_VALUES" ] && [[ "$REDIS_VALUES" != *"$REDIS_API_PASSWORD"* ]]; then
     restarts="$restarts${restarts:+, }Redis takes over the rotated passwords"
   fi
   if [ -n "$restarts" ]; then
@@ -1019,13 +1088,14 @@ fi
 if [ "$INSTALL_POSTGRES" = "true" ]; then
   echo "Installing PostgreSQL..."
   helm repo add bitnami https://charts.bitnami.com/bitnami &>/dev/null || true
+  (umask 077 && password_values "$POSTGRES_PASSWORD" > "$WORK_DIR/postgresql-secrets.yaml")
   quiet helm upgrade --install "${RELEASE}-postgresql" bitnami/postgresql \
     --version "$POSTGRES_CHART_VERSION" \
     --namespace "$NAMESPACE" \
     --create-namespace \
     --wait --timeout 5m \
+    -f "$WORK_DIR/postgresql-secrets.yaml" \
     --set auth.username="$POSTGRES_USER" \
-    --set auth.password="$POSTGRES_PASSWORD" \
     --set auth.database="$POSTGRES_DB" \
     --set "primary.initdb.scripts.grant-schema\\.sql=GRANT CREATE ON DATABASE $POSTGRES_DB TO $POSTGRES_USER;" \
     "${POSTGRES_ARGS[@]}"
@@ -1118,15 +1188,15 @@ if [ "$INSTALL_REDIS" = "true" ]; then
   # Passwords go into a values file, not auth.acl.userSecret: Bitnami reads that
   # Secret with lookup, which renders the users without a password under
   # helm template or Argo CD.
-  (umask 077 && redis_acl_values > "$WORK_DIR/redis-acl.yaml")
+  (umask 077 && redis_acl_values > "$WORK_DIR/redis-acl.yaml" && password_values "$REDIS_PASSWORD" > "$WORK_DIR/redis-secrets.yaml")
   quiet helm upgrade --install "${RELEASE}-redis" bitnami/redis \
     --version "$REDIS_CHART_VERSION" \
     --namespace "$NAMESPACE" \
     --create-namespace \
     --wait --timeout 5m \
     --set auth.enabled=true \
-    --set auth.password="$REDIS_PASSWORD" \
     --set replica.replicaCount=0 \
+    -f "$WORK_DIR/redis-secrets.yaml" \
     -f "$WORK_DIR/redis-acl.yaml" \
     ${REDIS_RULE_ARGS[@]+"${REDIS_RULE_ARGS[@]}"} \
     ${REDIS_TLS_ARGS[@]+"${REDIS_TLS_ARGS[@]}"}
@@ -1229,10 +1299,12 @@ if [ -n "$HISTORY" ] && [ "$INSTALLED" = "false" ]; then
   quiet helm uninstall "$RELEASE" --namespace "$NAMESPACE" --wait
 fi
 set_wait_args
+(umask 077 && csms_secret_values > "$WORK_DIR/csms-secrets.yaml")
 # install_csms <helm options...>: the last options win.
 install_csms() {
   helm upgrade --install "$RELEASE" "$CHART_DIR" \
     --namespace "$NAMESPACE" \
+    -f "$WORK_DIR/csms-secrets.yaml" \
     "${DOMAIN_ARGS[@]}" \
     ${CSMS_WAIT_ARGS[@]+"${CSMS_WAIT_ARGS[@]}"} \
     --set fullnameOverride="$RELEASE" \
@@ -1246,29 +1318,19 @@ install_csms() {
     --set dependencies.postgresPort="$POSTGRES_PORT" \
     --set dependencies.redisHost="$REDIS_HOST" \
     --set dependencies.redisPort="$REDIS_PORT" \
-    --set secrets.databaseUrl="$DATABASE_URL" \
-    --set secrets.redisUrls.api="$(redis_url_of api)" \
-    --set secrets.redisUrls.ocpp="$(redis_url_of ocpp)" \
-    --set secrets.redisUrls.ocpi="$(redis_url_of ocpi)" \
-    --set secrets.redisUrls.worker="$(redis_url_of worker)" \
-    --set secrets.redisUrls.css="$(redis_url_of css)" \
     --set redisTls.enabled="$([ -n "$REDIS_TLS_CA_SECRET" ] && echo true || echo false)" \
     --set redisTls.caSecret="$REDIS_TLS_CA_SECRET" \
-    --set secrets.jwtSecret="$JWT_SECRET" \
-    --set secrets.settingsEncryptionKey="$SETTINGS_ENCRYPTION_KEY" \
     --set ocpp.tls.enabled=true \
     --set ocpp.tls.certSecret="$OCPP_TLS_SECRET" \
     --set css.enabled=true \
     --set css.tls.enabled="$CSS_TLS" \
     --set css.tls.certSecret="$CSS_TLS_SECRET" \
     --set monitoring.enabled="$MONITORING_ENABLED" \
-    --set monitoring.grafana.adminPassword="$GRAFANA_ADMIN_PASSWORD" \
     --set monitoring.loki.enabled="$LOKI_ENABLED" \
     --set monitoring.alloy.enabled="$ALLOY_ENABLED" \
     --set ocpi.enabled=true \
     --set ocpiSim.enabled=true \
     --set ocpiCpoSim.enabled=true \
-    --set initialAdmin.password="$ADMIN_PASSWORD" \
     ${ROTATION_ARGS[@]+"${ROTATION_ARGS[@]}"} \
     "$@"
 }

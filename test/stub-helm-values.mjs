@@ -36,7 +36,8 @@ if (command === 'get') {
   const good = failedBefore === 'none' ? user : JSON.parse(failedBefore);
   const { old: _, ...kept } = args.includes('--reset-then-reuse-values') ? good : {};
   let next = kept;
-  for (const file of args.match(/\S+\.yaml/g) ?? []) next = merge(next, parse(readFileSync(file, 'utf8')) ?? {});
+  // Not the passwords: they are no settings of the user.
+  for (const file of (args.match(/\S+\.yaml/g) ?? []).filter((f) => !f.endsWith('-secrets.yaml'))) next = merge(next, parse(readFileSync(file, 'utf8')) ?? {});
   writeFileSync(join(dir, 'good'), `${fails === 'yes' ? JSON.stringify(good) : 'none'}\n`);
   writeFileSync(join(dir, 'values'), `${JSON.stringify(next)}\n`);
 }

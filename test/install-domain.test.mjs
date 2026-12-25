@@ -161,7 +161,7 @@ test('asks cert-manager for every host by its name', () => {
   assert.match(run.stdout, /HTTPS does not work yet: cert-manager has not issued the certificate\. Port 80 only redirects/);
   // The namespace first, then the request, then the release.
   assert.ok(run.calls.indexOf('create namespace') < run.calls.indexOf('kind: Certificate'));
-  assert.ok(run.calls.indexOf('kind: Certificate') < run.calls.indexOf(run.release));
+  assert.ok(run.calls.indexOf('kind: Certificate') < run.calls.indexOf('--set fullnameOverride'));
   // The common name holds 64 characters.
   const long = done(install(ENTER, { ...ISSUER, STUB_PENDING: '1', OCPP_HOST: `${'a'.repeat(50)}.charging.example.com` }));
   assert.doesNotMatch(long.calls, /commonName: "a/);
