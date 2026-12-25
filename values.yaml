@@ -134,7 +134,9 @@ ocpp:
   # SP0-SP2 stations can also connect on this port (no client cert required).
   # Creates a LoadBalancer Service on port 8443 for direct station access.
   # Off by default. Turning it on requires certSecret: a TLS Secret with
-  # tls.crt, tls.key and ca.crt (scripts/install.sh creates one and sets both).
+  # tls.crt and tls.key (scripts/install.sh creates one and sets both). Add
+  # ca.crt, the CA that signs them, only for chargers with client certificates
+  # of your own: the CSMS makes and trusts its own for the others.
   tls:
     enabled: false
     port: 8443

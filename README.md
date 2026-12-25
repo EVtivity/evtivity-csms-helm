@@ -190,7 +190,7 @@ Stations reach the OCPP server through up to three entry points. `<ocpp host>` i
 |------------------|-------------|--------|---------|-------------------|
 | 0 and 1 | `ws://<ocpp host>/<stationId>` | Without a certificate always. With `gatewayAPI.tls.secretName`: only the hosts in `gatewayAPI.ocppHttpHosts` | On over HTTP. With HTTPS off in the chart, on with `scripts/install.sh` | Profile 1: its Basic Auth password. No TLS. |
 | 2 | `wss://<ocpp host>/<stationId>` | `gatewayAPI.tls.secretName`, and `ocpp.env.trustedProxyCidrs` set to the gateway pod range | Off | Its Basic Auth password and the CA of the gateway certificate |
-| 3 (mutual TLS) | `wss://<tls address>:8443/<stationId>` | `ocpp.tls.enabled`, `ocpp.tls.certSecret`, `ocpp.tls.port` | Off (`scripts/install.sh` turns it on and creates the Secret) | A client certificate signed by the Secret's `ca.crt`, and the CA that signed its `tls.crt` |
+| 3 (mutual TLS) | `wss://<tls address>:8443/<stationId>` | `ocpp.tls.enabled`, `ocpp.tls.certSecret`, `ocpp.tls.port` | Off (`scripts/install.sh` turns it on and creates the Secret) | A client certificate: from the CSMS (Settings > Security > Charger Certificates), or signed by the Secret's `ca.crt`. And the CA that signed its `tls.crt` |
 
 Profiles 0 and 1 use no TLS, so the password of the station travels readable. Use `wss://` where a station can. When no station needs `ws://` any more, turn it off: `KEEP_SETTINGS=true OCPP_HTTP_HOSTS=none ./scripts/install.sh`, or empty `gatewayAPI.ocppHttpHosts`.
 
@@ -198,7 +198,7 @@ Profile 2 terminates TLS at the gateway. The gateway forwards `X-Forwarded-Proto
 
 Stations reject a wildcard certificate unless `AllowCSMSTLSWildcards` (2.1) or `AllowCentralSystemTLSWildcards` (1.6) is true, and both default to false. Give the OCPP host its own certificate that names it exactly (`gatewayAPI.tls.ocppSecretName`, or `OCPP_CERT_SECRET` for the script). A profile 2 station can also connect to `wss://<tls address>:8443/<stationId>` without a client certificate.
 
-`ocpp.tls.enabled` is false by default. With it on, `ocpp.tls.certSecret` is required: the chart refuses to render without it. Profile 3 runs on its own LoadBalancer Service on `ocpp.tls.port` (8443) with TCP passthrough: the OCPP server terminates TLS and checks the client certificate. The Secret named in `ocpp.tls.certSecret` holds `tls.crt` (the server certificate, which names `<tls address>` exactly, with no wildcard), `tls.key` and `ca.crt` (the CA that signs station client certificates). Set `api.env.stationTlsUrl` to `wss://<tls address>:8443` so the CSMS can move connected OCPP 2.1 stations to TLS. Use `ocpp.tls.serviceAnnotations` for cloud load balancer settings, such as an AWS NLB. See [OCPP TLS](#ocpp-tls).
+`ocpp.tls.enabled` is false by default. With it on, `ocpp.tls.certSecret` is required: the chart refuses to render without it. Profile 3 runs on its own LoadBalancer Service on `ocpp.tls.port` (8443) with TCP passthrough: the OCPP server terminates TLS and checks the client certificate. The Secret named in `ocpp.tls.certSecret` holds `tls.crt` (the server certificate, which names `<tls address>` exactly, with no wildcard), `tls.key` and, only when you sign client certificates of the stations yourself, `ca.crt` (the CA that signs them). Set `api.env.stationTlsUrl` to `wss://<tls address>:8443` so the CSMS can move connected OCPP 2.1 stations to TLS. The certificates of the CSMS need this address too: a gateway that ends the encryption never passes a client certificate on. Use `ocpp.tls.serviceAnnotations` for cloud load balancer settings, such as an AWS NLB. See [OCPP TLS](#ocpp-tls).
 
 ```yaml
 ocpp:
@@ -559,7 +559,7 @@ ocpp:
     certSecret: my-ocpp-tls-secret
 ```
 
-The Secret must contain `tls.crt`, `tls.key`, and `ca.crt`.
+The Secret must contain `tls.crt` and `tls.key`. Add `ca.crt` when stations have client certificates of your own CA. Never take it out of a running install while such stations exist: they could not connect any more.
 
 ### Traffic Between the Services
 
@@ -739,7 +739,7 @@ The limits per address and the addresses in the audit log need the real address 
 
 With `Local` connections reach only nodes that run a gateway pod. A load balancer finds these nodes through its health check. Clients that connect to a fixed node address or NodePort reach the gateway only on such a node: there leave the value empty, or run a gateway pod on every node. minikube and other clusters with one node are not affected.
 
-Security profile 3 needs the CA that issues the station certificates: the OCPP server reads it from `ca.crt` of `ocpp.tls.certSecret` and refuses profile 3 connections without it.
+Security profile 3 needs an authority that signs the station certificates: the one of the CSMS (Settings > Security > Charger Certificates), your own in `ca.crt` of `ocpp.tls.certSecret`, or both. Without any the OCPP server refuses profile 3 connections.
 
 ### Rate Limiting
 

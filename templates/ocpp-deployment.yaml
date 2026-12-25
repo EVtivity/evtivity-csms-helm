@@ -70,7 +70,7 @@ spec:
                 fieldRef:
                   fieldPath: metadata.name
             {{- if .Values.ocpp.tls.enabled }}
-            {{- $tlsSecret := required "ocpp.tls.certSecret is required while ocpp.tls.enabled is true: name a Secret with tls.crt, tls.key and ca.crt" .Values.ocpp.tls.certSecret }}
+            {{- $tlsSecret := required "ocpp.tls.certSecret is required while ocpp.tls.enabled is true: name a Secret with tls.crt and tls.key" .Values.ocpp.tls.certSecret }}
             # SP3 / mTLS PEMs sourced from the TLS Secret. The OCPP server
             # reads inlined PEM content directly from these env vars.
             - name: OCPP_TLS_CERT_PEM
@@ -88,6 +88,9 @@ spec:
                 secretKeyRef:
                   name: {{ $tlsSecret }}
                   key: ca.crt
+                  # Only for chargers with certificates of your own authority. Chargers with a
+                  # certificate of the CSMS need none.
+                  optional: true
             {{- end }}
           envFrom:
             - configMapRef:
