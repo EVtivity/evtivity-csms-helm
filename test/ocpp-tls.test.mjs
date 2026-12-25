@@ -13,3 +13,11 @@ test('the ocpp pod starts without ca.crt in its TLS Secret, never without the ce
   assert.deepEqual(ref('OCPP_TLS_CERT_PEM'), { name: 't-ocpp-tls', key: 'tls.crt' });
   assert.deepEqual(ref('OCPP_TLS_KEY_PEM'), { name: 't-ocpp-tls', key: 'tls.key' });
 });
+
+test('the CSMS knows both hosts of the OCPP server, so it signs no certificate for either', () => {
+  const env = (values) => ofKind(render(values), 'ConfigMap').map(({ data }) => data).find((data) => data.CSMS_URL);
+  const both = env({ 'gatewayAPI.domain': 'charging.example.com', 'api.env.stationTlsUrl': 'wss://ocpp-tls.example.com:8443' });
+  assert.equal(both.OCPP_STATION_TLS_URL, 'wss://ocpp-tls.example.com:8443');
+  assert.match(both.OCPP_PUBLIC_URL, /^wss?:\/\/ocpp\.charging\.example\.com$/);
+  assert.equal(env({ 'gatewayAPI.domain': 'charging.example.com' }).OCPP_PUBLIC_URL, undefined);
+});

@@ -32,6 +32,14 @@ Charging station connections:
 {{- end }}
 {{- if .Values.ocpp.tls.enabled }}
   Security profile 3:        wss://<address of Service {{ include "evtivity-csms.fullname" . }}-ocpp-tls>:{{ .Values.ocpp.tls.port }}/<stationId>
+{{- /* Read from the cluster on install and upgrade; empty for helm template and a dry run. */}}
+{{- $tls := lookup "v1" "Secret" .Release.Namespace .Values.ocpp.tls.certSecret }}
+{{- if and $tls (not (hasKey ($tls.data | default dict) "ca.crt")) }}
+
+  NOTE: the Secret {{ .Values.ocpp.tls.certSecret }} has no ca.crt. Stations with a certificate of the
+  CSMS need none. Stations with a client certificate of your own CA cannot connect without it: put
+  its certificate back into ca.crt and restart the ocpp Deployment.
+{{- end }}
 {{- end }}
 {{- end }}
 
