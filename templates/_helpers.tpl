@@ -461,6 +461,24 @@ add_header Strict-Transport-Security "max-age=31536000" always;
 {{- end }}
 
 {{/*
+The location of the frame Google Analytics runs in, for the CSMS and portal
+nginx ConfigMaps. The page may frame it, and the sandbox gives it an origin of
+its own: Google's script cannot read the page. It reaches Google Analytics only,
+never the advertising hosts. The images carry the same location in
+packages/{csms,portal}/nginx.conf: change both together.
+*/}}
+{{- define "evtivity-csms.nginxAnalyticsFrame" -}}
+location = /analytics-frame.html {
+    add_header Cache-Control "no-store" always;
+    add_header Content-Security-Policy "default-src 'none'; script-src 'self' https://www.googletagmanager.com; connect-src https://*.google-analytics.com https://*.analytics.google.com; img-src https://*.google-analytics.com; base-uri 'none'; form-action 'none'; sandbox allow-scripts; frame-ancestors 'self'" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    try_files $uri =404;
+}
+{{- end }}
+
+{{/*
 The object storage origins of storage.imgSrc, space-separated, for the CSP
 img-src of the CSMS and portal pages (images stored with an S3-compatible
 provider). Each origin is scheme://host[:port] with an optional *. wildcard, the

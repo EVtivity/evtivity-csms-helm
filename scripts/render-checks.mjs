@@ -193,7 +193,19 @@ function nginxLocations(conf) {
         problems.push('csms: no /assets/ location that serves .mjs as application/javascript');
       }
     }
+    // Google Analytics: the frame of its script has an origin of its own and reaches the
+    // measurement hosts only.
+    const frame = served.find((l) => l.path === '= /analytics-frame.html')?.body ?? '';
+    for (const part of [
+      'sandbox allow-scripts;',
+      "frame-ancestors 'self'",
+      'connect-src https://*.google-analytics.com https://*.analytics.google.com;',
+      'Referrer-Policy "no-referrer" always;',
+    ]) {
+      if (!frame.includes(part)) problems.push(`${app}: analytics frame without ${part}`);
+    }
     for (const l of served) {
+      if (l.path === '= /analytics-frame.html') continue;
       const body = l.body;
       const where = `${app} location ${l.path}`;
       if (!/Content-Security-Policy "[^"]*frame-ancestors 'none'[^"]*" always;/.test(body)) {

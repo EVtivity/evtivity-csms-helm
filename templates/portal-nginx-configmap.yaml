@@ -59,6 +59,8 @@ data:
             try_files $uri =404;
         }
 
+        {{- include "evtivity-csms.nginxAnalyticsFrame" $ | nindent 8 }}
+
         # index.html and the SPA fallback: never cached, or a stale page names
         # bundle files that no longer exist.
         location / {
