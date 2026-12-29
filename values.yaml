@@ -134,13 +134,16 @@ ocpp:
   # SP0-SP2 stations can also connect on this port (no client cert required).
   # Creates a LoadBalancer Service on port 8443 for direct station access.
   # Off by default. Turning it on requires certSecret: a TLS Secret with
-  # tls.crt and tls.key (scripts/install.sh creates one and sets both). Add
-  # ca.crt, the CA that signs them, only for chargers with client certificates
-  # of your own: the CSMS makes and trusts its own for the others.
+  # tls.crt and tls.key (scripts/install.sh creates one and sets both).
   tls:
     enabled: false
     port: 8443
     certSecret: ""
+    # certSecret has the key ca.crt, the CA of client certificates you sign
+    # yourself: the pod does not start without it. false: the Secret has none,
+    # because the CSMS signs all of them (Settings > Security > Charger
+    # Certificates).
+    clientCa: true
     # Annotations for the TLS LoadBalancer Service (e.g. AWS NLB config).
     serviceAnnotations: {}
   env:

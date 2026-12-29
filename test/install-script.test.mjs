@@ -239,10 +239,16 @@ test('a full run keeps an OCPP certificate of the user', () => {
   const kept = install(['', '', '', '', ''], {}, own);
   assert.equal(kept.status, 0, kept.stderr);
   assert.match(kept.release, /ocpp\.tls\.certSecret=my-ocpp-tls-secret /);
+  assert.match(kept.release, /ocpp\.tls\.clientCa=true /);
+  // A chart before ocpp.tls.clientCa stored no value for it.
+  const older = install(['', '', '', '', ''], {}, { ...own, clientCa: '' });
+  assert.match(older.release, /ocpp\.tls\.certSecret=my-ocpp-tls-secret .*ocpp\.tls\.clientCa=true /);
+  const without = install(['', '', '', '', ''], {}, { ...own, clientCa: '"clientCa":false,' });
+  assert.match(without.release, /ocpp\.tls\.certSecret=my-ocpp-tls-secret .*ocpp\.tls\.clientCa=false /);
   assert.doesNotMatch(kept.calls, /(create|delete) secret (generic )?(evtivity-(ocpp|css)-tls|my-ocpp)/);
   // A new one goes under our own name and leaves theirs alone.
   const renewed = install(['', '', '', '', ''], { OCPP_TLS_HOSTS: 'ocpp.example.com' }, own);
-  assert.match(renewed.release, /ocpp\.tls\.certSecret=evtivity-ocpp-tls /);
+  assert.match(renewed.release, /ocpp\.tls\.certSecret=evtivity-ocpp-tls .*ocpp\.tls\.clientCa=true /);
   assert.doesNotMatch(renewed.calls, /(create|delete) secret (generic )?my-ocpp/);
 });
 

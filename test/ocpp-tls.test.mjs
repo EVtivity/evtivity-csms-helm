@@ -1,17 +1,30 @@
-// The OCPP server's TLS Secret: the certificate and its key are required, the authority of your own
-// client certificates is not (the CSMS signs and trusts its own).
+// The OCPP server's TLS Secret: every key it names is required, so an install that loses one stops at
+// its start. clientCa false names no ca.crt (the CSMS signs and trusts its own certificates).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ofKind, render } from './render.mjs';
 
-test('the ocpp pod starts without ca.crt in its TLS Secret, never without the certificate', () => {
-  const docs = render({ 'ocpp.tls.enabled': true, 'ocpp.tls.certSecret': 't-ocpp-tls' });
+const tlsKeys = (values = {}) => {
+  const docs = render({ 'ocpp.tls.enabled': true, 'ocpp.tls.certSecret': 't-ocpp-tls', ...values });
   const ocpp = ofKind(docs, 'Deployment').find(({ metadata }) => metadata.name.endsWith('-ocpp'));
-  const env = ocpp.spec.template.spec.containers[0].env;
-  const ref = (name) => env.find((e) => e.name === name).valueFrom.secretKeyRef;
-  assert.deepEqual(ref('OCPP_TLS_CA_PEM'), { name: 't-ocpp-tls', key: 'ca.crt', optional: true });
-  assert.deepEqual(ref('OCPP_TLS_CERT_PEM'), { name: 't-ocpp-tls', key: 'tls.crt' });
-  assert.deepEqual(ref('OCPP_TLS_KEY_PEM'), { name: 't-ocpp-tls', key: 'tls.key' });
+  return Object.fromEntries(ocpp.spec.template.spec.containers[0].env
+    .filter(({ name }) => /^OCPP_TLS_.*_PEM$/.test(name))
+    .map(({ name, valueFrom }) => [name, valueFrom.secretKeyRef]));
+};
+const CERTIFICATE = {
+  OCPP_TLS_CERT_PEM: { name: 't-ocpp-tls', key: 'tls.crt' },
+  OCPP_TLS_KEY_PEM: { name: 't-ocpp-tls', key: 'tls.key' },
+};
+
+test('the ocpp pod does not start without a key of its TLS Secret, ca.crt included', () => {
+  const all = { ...CERTIFICATE, OCPP_TLS_CA_PEM: { name: 't-ocpp-tls', key: 'ca.crt' } };
+  assert.deepEqual(tlsKeys(), all);
+  // helm upgrade --reuse-values from a chart before clientCa brings no value: never the same as false.
+  assert.deepEqual(tlsKeys({ 'ocpp.tls.clientCa': null }), all);
+});
+
+test('ocpp.tls.clientCa false: the pod needs no ca.crt', () => {
+  assert.deepEqual(tlsKeys({ 'ocpp.tls.clientCa': false }), CERTIFICATE);
 });
 
 test('the CSMS knows both hosts of the OCPP server, so it signs no certificate for either', () => {

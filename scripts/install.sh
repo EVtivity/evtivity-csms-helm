@@ -304,7 +304,8 @@ present() { case "$SECRETS_PRESENT" in *" secret/$1 "*) return 0 ;; *) return 1 
 #   HTTPS_ON            true when the gateway serves HTTPS
 #   OWN_GATEWAY         true when the release uses a Gateway that this chart did not create
 #   CHART_SECRET        the Secret with the keys and URLs: the chart's own, or secrets.existingSecret
-#   MESH_STORED, POSTGRES_HOST_STORED, REDIS_HOST_STORED, REDIS_CA_STORED, OCPP_CERT_STORED   values
+#   MESH_STORED, POSTGRES_HOST_STORED, REDIS_HOST_STORED, REDIS_CA_STORED, OCPP_CERT_STORED,
+#   OCPP_CLIENT_CA_STORED   values
 read_state() {
   local labels protocols name host pods url key
   read_cluster helm get values "$RELEASE" --namespace "$NAMESPACE" --all -o json
@@ -314,7 +315,8 @@ read_state() {
   POSTGRES_HOST_STORED="$(stored_value '"dependencies":{[^}]*"postgresHost":"\([^"]*\)"')"
   REDIS_HOST_STORED="$(stored_value '"dependencies":{[^}]*"redisHost":"\([^"]*\)"')"
   REDIS_CA_STORED="$(stored_value '"redisTls":{[^}]*"caSecret":"\([^"]*\)"')"
-  OCPP_CERT_STORED="$(stored_value '"tls":{"certSecret":"\([^"]*\)","enabled":true,"port":')"
+  OCPP_CERT_STORED="$(stored_value '"tls":{"certSecret":"\([^"]*\)",[^}]*"enabled":true,"port":')"
+  OCPP_CLIENT_CA_STORED="$(stored_value '"tls":{"certSecret":"[^"]*","clientCa":\(false\),"enabled":true,"port":')"
   CHART_SECRET="$(stored_value '"secrets":{[^}]*"existingSecret":"\([^"]*\)"')"
   CHART_SECRET="${CHART_SECRET:-${RELEASE}-secrets}"
 
@@ -558,7 +560,7 @@ fi
 
 if [ "$INSTALLED" = "false" ]; then
   MESH_STATE=off POLICY_ON=false ROTATION_ON=false REDIS_TLS_ON=false REDIS_CA_STORED="" DATABASES_INSIDE=false
-  DATABASE_TLS_ON=false OCPP_CERT_STORED="" CHART_SECRET="${RELEASE}-secrets" MONITORING_ON=false LOGS_ON=false
+  DATABASE_TLS_ON=false OCPP_CERT_STORED="" OCPP_CLIENT_CA_STORED="" CHART_SECRET="${RELEASE}-secrets" MONITORING_ON=false LOGS_ON=false
   POSTGRES_HOST_STORED="${RELEASE}-postgresql" REDIS_HOST_STORED="${RELEASE}-redis-master"
   HTTPS_ON=false
   fresh_domain_state
@@ -886,14 +888,17 @@ fi
 # OCPP_TLS_IPS: comma-separated IP addresses (e.g. the TLS LoadBalancer IP).
 # The in-cluster OCPP Service names (used by the simulator) are always added.
 # With neither set, a second run keeps the certificate of the first one.
-# A certificate of your own (ocpp.tls.certSecret) stays the same way.
+# A certificate of your own (ocpp.tls.certSecret) stays the same way, with ocpp.tls.clientCa.
 OCPP_TLS_SECRET="${RELEASE}-ocpp-tls"
 CSS_TLS_SECRET="${RELEASE}-css-tls"
 CSS_TLS=true
+# The Secret of this script has ca.crt; one of your own may have none.
+OCPP_CLIENT_CA=true
 KEEP_OCPP_TLS=false
 if [ -z "${OCPP_TLS_HOSTS:-}${OCPP_TLS_IPS:-}" ] && [ "${OCPP_CERT_STORED:-$OCPP_TLS_SECRET}" != "$OCPP_TLS_SECRET" ]; then
   KEEP_OCPP_TLS=true
   OCPP_TLS_SECRET="$OCPP_CERT_STORED"
+  OCPP_CLIENT_CA="${OCPP_CLIENT_CA_STORED:-true}"
   # The client certificate of the simulator is made with ours, so it may not exist.
   present "$CSS_TLS_SECRET" || CSS_TLS=false
 elif [ -z "${OCPP_TLS_HOSTS:-}${OCPP_TLS_IPS:-}" ] && present "$OCPP_TLS_SECRET" && present "$CSS_TLS_SECRET"; then
@@ -1322,6 +1327,7 @@ install_csms() {
     --set redisTls.caSecret="$REDIS_TLS_CA_SECRET" \
     --set ocpp.tls.enabled=true \
     --set ocpp.tls.certSecret="$OCPP_TLS_SECRET" \
+    --set ocpp.tls.clientCa="$OCPP_CLIENT_CA" \
     --set css.enabled=true \
     --set css.tls.enabled="$CSS_TLS" \
     --set css.tls.certSecret="$CSS_TLS_SECRET" \

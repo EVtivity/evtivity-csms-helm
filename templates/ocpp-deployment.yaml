@@ -83,14 +83,15 @@ spec:
                 secretKeyRef:
                   name: {{ $tlsSecret }}
                   key: tls.key
+            {{- /* Required, so that a ca.crt that got lost stops the start and not the stations. Only
+                   false leaves it out: helm upgrade --reuse-values from an older chart has no value. */}}
+            {{- if ne (toString .Values.ocpp.tls.clientCa) "false" }}
             - name: OCPP_TLS_CA_PEM
               valueFrom:
                 secretKeyRef:
                   name: {{ $tlsSecret }}
                   key: ca.crt
-                  # Only for chargers with certificates of your own authority. Chargers with a
-                  # certificate of the CSMS need none.
-                  optional: true
+            {{- end }}
             {{- end }}
           envFrom:
             - configMapRef:

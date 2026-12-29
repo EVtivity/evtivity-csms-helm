@@ -198,7 +198,7 @@ Profile 2 terminates TLS at the gateway. The gateway forwards `X-Forwarded-Proto
 
 Stations reject a wildcard certificate unless `AllowCSMSTLSWildcards` (2.1) or `AllowCentralSystemTLSWildcards` (1.6) is true, and both default to false. Give the OCPP host its own certificate that names it exactly (`gatewayAPI.tls.ocppSecretName`, or `OCPP_CERT_SECRET` for the script). A profile 2 station can also connect to `wss://<tls address>:8443/<stationId>` without a client certificate.
 
-`ocpp.tls.enabled` is false by default. With it on, `ocpp.tls.certSecret` is required: the chart refuses to render without it. Profile 3 runs on its own LoadBalancer Service on `ocpp.tls.port` (8443) with TCP passthrough: the OCPP server terminates TLS and checks the client certificate. The Secret named in `ocpp.tls.certSecret` holds `tls.crt` (the server certificate, which names `<tls address>` exactly, with no wildcard), `tls.key` and, only when you sign client certificates of the stations yourself, `ca.crt` (the CA that signs them). Set `api.env.stationTlsUrl` to `wss://<tls address>:8443` so the CSMS can move connected OCPP 2.1 stations to TLS. The certificates of the CSMS need this address too: a gateway that ends the encryption never passes a client certificate on. Use `ocpp.tls.serviceAnnotations` for cloud load balancer settings, such as an AWS NLB. See [OCPP TLS](#ocpp-tls).
+`ocpp.tls.enabled` is false by default. With it on, `ocpp.tls.certSecret` is required: the chart refuses to render without it. Profile 3 runs on its own LoadBalancer Service on `ocpp.tls.port` (8443) with TCP passthrough: the OCPP server terminates TLS and checks the client certificate. The Secret named in `ocpp.tls.certSecret` holds `tls.crt` (the server certificate, which names `<tls address>` exactly, with no wildcard), `tls.key` and `ca.crt` (the CA of the client certificates you sign yourself). Without `ca.crt` the pod does not start, unless `ocpp.tls.clientCa` is false: set that only when the CSMS signs the client certificates of all stations. Set `api.env.stationTlsUrl` to `wss://<tls address>:8443` so the CSMS can move connected OCPP 2.1 stations to TLS. The certificates of the CSMS need this address too: a gateway that ends the encryption never passes a client certificate on. Use `ocpp.tls.serviceAnnotations` for cloud load balancer settings, such as an AWS NLB. See [OCPP TLS](#ocpp-tls).
 
 ```yaml
 ocpp:
@@ -559,7 +559,7 @@ ocpp:
     certSecret: my-ocpp-tls-secret
 ```
 
-The Secret must contain `tls.crt` and `tls.key`. Add `ca.crt` when stations have client certificates of your own CA. Never take it out of a running install while such stations exist: they could not connect any more.
+The Secret must contain `tls.crt`, `tls.key` and `ca.crt`, the CA of the client certificates you sign yourself. When the CSMS signs all of them, leave `ca.crt` out and set `ocpp.tls.clientCa: false`. Never do that while a station has a client certificate of your own CA: it could not connect any more.
 
 ### Traffic Between the Services
 
