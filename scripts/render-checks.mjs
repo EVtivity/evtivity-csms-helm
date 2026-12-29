@@ -211,6 +211,8 @@ function nginxLocations(conf) {
       if (!/Content-Security-Policy "[^"]*frame-ancestors 'none'[^"]*" always;/.test(body)) {
         problems.push(`${where}: no CSP with frame-ancestors 'none'`);
       }
+      // Google's script runs in the analytics frame only.
+      if (body.includes('googletagmanager')) problems.push(`${where}: allows Google Tag Manager`);
       for (const header of [
         'X-Frame-Options "DENY" always;',
         'X-Content-Type-Options "nosniff" always;',

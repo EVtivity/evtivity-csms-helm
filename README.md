@@ -638,7 +638,7 @@ The network policy of the Bitnami charts refuses the tunnel port 15008 of the me
 
 ##### Add the Ambient Parts to an Existing Istio
 
-The script never changes an Istio it finds. It stops when the ambient parts are missing. Add them with the version you run, and with `--set global.platform=<platform>` where Istio asks for it:
+The script never changes an Istio it finds. It stops when the ambient parts are missing. It also names an Istio older than 1.32.2 (1.31.6 in the 1.31 line), which misses security fixes for the rules between the services, and asks before it goes on. `ACCEPT_OLD_ISTIO=true` skips the question. [Upgrade Istio](https://istio.io/latest/docs/setup/upgrade/) first. Add them with the version you run, and with `--set global.platform=<platform>` where Istio asks for it:
 
 ```bash
 CHARTS="--repo https://blob.istio.io/istio-release/charts --version <your version> -n istio-system --wait"

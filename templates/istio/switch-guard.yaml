@@ -1,9 +1,13 @@
 {{- /*
 Refuses what would leave a gap or cut connections: turning the encryption on or off in one step,
 because pods with and without it refuse each other during the rollout; calling it encrypted while a
-bundled database is outside the mesh; and a mesh in a namespace with sidecars. Renders nothing. helm
-template and Argo CD cannot read the cluster, so they skip it (README, "Turn It On or Off").
+bundled database is outside the mesh; a mesh in a namespace with sidecars; and a mesh that does not know
+the gateway, whose rules would keep everyone out. Renders nothing. helm template and Argo CD cannot read
+the cluster, so they skip all but the last one (README, "Turn It On or Off").
 */}}
+{{- if and (include "evtivity-csms.mesh" .) .Values.gatewayAPI.enabled (not (include "evtivity-csms.gateways" . | fromYaml).gateways) }}
+{{- fail "istio.mesh=ambient: no Gateway is named, so the rules between the services could not let it in. Name yours in gatewayAPI.parentRefs (name and namespace), or let the chart make one with gatewayAPI.gateway.create=true." }}
+{{- end }}
 {{- if and (include "evtivity-csms.mesh" .) (include "evtivity-csms.injectsSidecars" .) }}
 {{- fail (printf "istio.mesh=ambient: Istio still injects sidecars into the namespace %s. Remove its label istio-injection or istio.io/rev first." .Release.Namespace) }}
 {{- end }}
