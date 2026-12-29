@@ -99,12 +99,13 @@ data:
   {{- end }}
   {{- if .Values.api.env.stationTlsUrl }}
   OCPP_STATION_TLS_URL: {{ .Values.api.env.stationTlsUrl | quote }}
-  {{- if $ocppHost }}
-  # The gateway in front of the OCPP server: no certificate the CSMS signs may carry its host.
-  OCPP_PUBLIC_URL: {{ printf "%s://%s" (ternary "wss" "ws" (eq $proto "https")) $ocppHost | quote }}
-  {{- end }}
   {{- else if and (eq $proto "https") $ocppHost }}
   OCPP_STATION_TLS_URL: {{ printf "wss://%s" $ocppHost | quote }}
+  {{- end }}
+  {{- if and $ocppHost (or .Values.api.env.stationTlsUrl (ne $proto "https")) }}
+  # The gateway in front of the OCPP server, when the address above is not it: no certificate the
+  # CSMS signs may carry its host.
+  OCPP_PUBLIC_URL: {{ printf "%s://%s" (ternary "wss" "ws" (eq $proto "https")) $ocppHost | quote }}
   {{- end }}
   {{- if .Values.api.env.recaptchaDisabled }}
   RECAPTCHA_DISABLED: "true"

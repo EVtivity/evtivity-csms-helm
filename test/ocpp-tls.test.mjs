@@ -32,5 +32,8 @@ test('the CSMS knows both hosts of the OCPP server, so it signs no certificate f
   const both = env({ 'gatewayAPI.domain': 'charging.example.com', 'api.env.stationTlsUrl': 'wss://ocpp-tls.example.com:8443' });
   assert.equal(both.OCPP_STATION_TLS_URL, 'wss://ocpp-tls.example.com:8443');
   assert.match(both.OCPP_PUBLIC_URL, /^wss?:\/\/ocpp\.charging\.example\.com$/);
-  assert.equal(env({ 'gatewayAPI.domain': 'charging.example.com' }).OCPP_PUBLIC_URL, undefined);
+  // Also before the installation has HTTPS: a charger authority made now keeps its limits for years.
+  const http = env({ 'gatewayAPI.domain': 'charging.example.com' });
+  assert.equal(http.OCPP_STATION_TLS_URL, undefined);
+  assert.equal(http.OCPP_PUBLIC_URL, 'ws://ocpp.charging.example.com');
 });
