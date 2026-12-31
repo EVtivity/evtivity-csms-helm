@@ -383,7 +383,7 @@ test('refuses to turn the encryption on or off in one step', (t) => {
 test('in the mesh a pod waits until the bundled databases answer', async () => {
   const waits = (values) =>
     pods(render({ ...EVERYTHING, ...values })).flatMap(([d, p]) =>
-      (p.spec.initContainers ?? []).map((c) => [`${d.metadata.name} ${c.name}`, c.command[2]]));
+      (p.spec.initContainers ?? []).filter((c) => c.name.startsWith('wait-for-')).map((c) => [`${d.metadata.name} ${c.name}`, c.command[2]]));
   const open = /^until nc -z t-(postgresql 5432|redis-master 6379); do echo "waiting for (postgres|redis)\.\.\."; sleep 2; done$/;
   for (const [name, command] of waits({})) assert.match(command, open, name);
   // An external server keeps the plain check: nothing says how it answers.

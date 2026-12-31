@@ -695,6 +695,8 @@ monitoring:
 
 `monitoring.grafana.adminPassword` is required while monitoring is on: the chart stores it in the Secret `<release>-grafana` and refuses to render without it.
 
+**Alert emails.** Set `monitoring.grafana.smtp` (`host`, `port`, `username`, `password`, `fromAddress`, `fromName`) to the mail server that sends them. Without a host Grafana sends no email. Set the recipients in Grafana under **Alerting > Contact points**: the chart installs the alert rules, never a recipient. The first start after an upgrade from a chart that installed one removes it once (init container `unlock-recipients`), so the recipients become editable.
+
 Grafana provisions Prometheus and Loki datasources with pre-built dashboards (system metrics, business metrics, load management, alerts, logs). Prometheus scrapes the API (`<release>-api:9091`) and the worker (`<release>-worker`, port `worker.env.metricsPort`, default 9092: BullMQ queue depth per queue and state). Both Services are ClusterIP; the worker Service and the worker's `WORKER_METRICS_PORT` exist only while monitoring is on (the endpoint does not listen without it).
 
 ### Pod Security

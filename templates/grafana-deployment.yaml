@@ -30,6 +30,36 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         {{- include "evtivity-csms.podSecurityContext" (dict "uid" 472) | nindent 8 }}
+      initContainers:
+        # Earlier chart versions installed the recipient and the notification policy from files, which
+        # Grafana keeps locked after the files are gone. Runs Grafana once to remove both, then never
+        # again (marker on the volume): a second run would delete recipients set in Grafana.
+        - name: unlock-recipients
+          image: "{{ .Values.monitoring.grafana.image.repository }}:{{ .Values.monitoring.grafana.image.tag }}"
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            {{- include "evtivity-csms.containerSecurityContext" . | nindent 12 }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              {{- .Files.Get "files/grafana-unlock-recipients.sh" | nindent 14 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: logs
+              mountPath: /var/log/grafana
+            - name: provisioning-datasources
+              mountPath: /etc/grafana/provisioning/datasources
+            - name: provisioning-dashboards
+              mountPath: /etc/grafana/provisioning/dashboards
+            - name: dashboards
+              mountPath: /var/lib/grafana/dashboards
+            - name: data
+              mountPath: /var/lib/grafana
+          {{- with .Values.monitoring.grafana.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
       containers:
         - name: grafana
           image: "{{ .Values.monitoring.grafana.image.repository }}:{{ .Values.monitoring.grafana.image.tag }}"
@@ -42,6 +72,27 @@ spec:
                 secretKeyRef:
                   name: {{ include "evtivity-csms.fullname" . }}-grafana
                   key: admin-password
+            {{- with .Values.monitoring.grafana.smtp }}
+            {{- if .host }}
+            - name: GF_SMTP_ENABLED
+              value: "true"
+            - name: GF_SMTP_HOST
+              value: {{ printf "%s:%d" .host (int .port) | quote }}
+            - name: GF_SMTP_FROM_ADDRESS
+              value: {{ .fromAddress | quote }}
+            - name: GF_SMTP_FROM_NAME
+              value: {{ .fromName | quote }}
+            {{- if .username }}
+            - name: GF_SMTP_USER
+              value: {{ .username | quote }}
+            - name: GF_SMTP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "evtivity-csms.fullname" $ }}-grafana
+                  key: smtp-password
+            {{- end }}
+            {{- end }}
+            {{- end }}
           ports:
             - name: http
               containerPort: 3000

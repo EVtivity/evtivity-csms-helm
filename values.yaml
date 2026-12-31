@@ -873,6 +873,17 @@ monitoring:
     # Required while monitoring.enabled (no default): stored in the Secret
     # <release>-grafana, never in the pod spec.
     adminPassword: ""
+    # Mail server that sends the alert emails (SMTP). Without a host Grafana
+    # sends no email. Set the recipients in Grafana: Alerting > Contact points.
+    smtp:
+      host: ""  # e.g. smtp.gmail.com
+      port: 587
+      username: ""
+      # Stored in the Secret <release>-grafana.
+      password: ""
+      # Sender address, required with a host.
+      fromAddress: ""
+      fromName: EVtivity Alerts
   loki:
     enabled: false
     image:

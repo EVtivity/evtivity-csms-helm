@@ -6,10 +6,8 @@ metadata:
   labels:
     {{- include "evtivity-csms.componentLabels" (dict "context" . "component" "grafana") | nindent 4 }}
 data:
-  contactpoints.yml: |
-    {{- .Files.Get "alerting/contactpoints.yml" | nindent 4 }}
-  policies.yml: |
-    {{- .Files.Get "alerting/policies.yml" | nindent 4 }}
+  # No contact points and no notification policy: Grafana locks what comes from
+  # a file, and the operator sets the recipients in Grafana.
   rules.yml: |
     {{- .Files.Get "alerting/rules.yml" | nindent 4 }}
 {{- end }}
